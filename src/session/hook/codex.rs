@@ -34,7 +34,7 @@ fn record(event: &Value, config: &Config, store: &SessionStore) -> Option<String
             handle_session_start(&input, config, store);
             return crate::task::agent_guidance(config).map(|msg| context(name, msg));
         }
-        ("PreToolUse" | "PostToolUse", Some("Bash" | "exec_command")) => {
+        ("PreToolUse" | "PostToolUse", Some("Bash" | "exec_command" | "shell")) => {
             let tool_id = event["tool_use_id"].as_str()?.trim();
             if tool_id.is_empty() {
                 return None;

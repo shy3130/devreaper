@@ -249,15 +249,15 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        Self::read_config().unwrap_or_default()
+        Self::read_checked().unwrap_or_default()
+    }
+
+    pub fn read_checked() -> Result<Self, String> {
+        read_checked_from(&Self::config_path())
     }
 
     fn read_config() -> Option<Self> {
-        match fs::read_to_string(Self::config_path()) {
-            Ok(raw) if !raw.trim().is_empty() => toml::from_str(&raw).ok(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::default()),
-            _ => None,
-        }
+        Self::read_checked().ok()
     }
 
     /// A failed or partial settings read must not authorize a move at job completion.
@@ -285,8 +285,7 @@ impl Config {
             fs::create_dir_all(parent).map_err(|e| format!("无法创建配置目录: {e}"))?;
         }
         let body = toml::to_string_pretty(self).map_err(|e| format!("配置序列化失败: {e}"))?;
-        fs::write(&path, body).map_err(|e| format!("写入配置失败: {e}"))?;
-        Ok(())
+        write_atomic(&path, body.as_bytes()).map_err(|e| format!("写入配置失败: {e}"))
     }
 
     pub fn resolved_project_roots(&self) -> Vec<PathBuf> {
@@ -631,6 +630,30 @@ impl Config {
     }
 }
 
+fn read_checked_from(path: &Path) -> Result<Config, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) if raw.trim().is_empty() => {
+            Err(format!("配置文件为空 ({})", path.display()))
+        }
+        Ok(raw) => toml::from_str(&raw).map_err(|e| format!("解析配置文件失败 ({}): {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(format!("读取配置文件失败 ({}): {e}", path.display())),
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 pub fn home_dir() -> PathBuf {
     if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
@@ -809,5 +832,26 @@ mod tests {
         assert!(cfg.remove_project_root(&stored));
         assert!(cfg.scan.project_roots.is_empty());
         assert!(!cfg.remove_project_root(&stored));
+    }
+
+    #[test]
+    fn malformed_config_returns_error_and_atomic_write_preserves_or_replaces_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(read_checked_from(&path).unwrap().scan.max_depth > 0);
+
+        fs::write(&path, "invalid = [toml").unwrap();
+        assert!(read_checked_from(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "invalid = [toml");
+
+        let missing_parent_target = dir.path().join("no-such-dir").join("config.toml");
+        assert!(write_atomic(&missing_parent_target, b"x = 1").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "invalid = [toml");
+
+        let mut cfg = Config::default();
+        cfg.scan.max_depth = 7;
+        let body = toml::to_string_pretty(&cfg).unwrap();
+        write_atomic(&path, body.as_bytes()).unwrap();
+        assert_eq!(read_checked_from(&path).unwrap().scan.max_depth, 7);
     }
 }

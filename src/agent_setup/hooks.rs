@@ -8,8 +8,8 @@ fn events(agent: &str) -> &'static [Event] {
     match agent {
         "codex" => &[
             ("SessionStart", None),
-            ("PreToolUse", Some("^Bash$")),
-            ("PostToolUse", Some("^(Bash|apply_patch)$")),
+            ("PreToolUse", Some("^(Bash|exec_command|shell)$")),
+            ("PostToolUse", Some("^(Bash|exec_command|shell|apply_patch)$")),
         ],
         "cursor" => &[
             ("sessionStart", None),

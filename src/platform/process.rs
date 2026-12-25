@@ -3,7 +3,6 @@ use crate::config::home_dir;
 use crate::domain::{EnvKind, ProcessHit};
 use crate::i18n::tr;
 use crate::platform::{path_is_inside, text_references_path};
-#[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -77,10 +76,18 @@ impl ProcessSnapshot {
     }
 
     pub fn matches_dir(&self, dir: &Path) -> Vec<ProcessHit> {
+        let norm_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let dir = norm_dir.as_path();
         let mut hits = Vec::new();
         for p in &self.procs {
-            let exe_hit = p.exe.as_deref().is_some_and(|e| path_is_inside(e, dir));
-            let cwd_hit = p.cwd.as_deref().is_some_and(|c| path_is_inside(c, dir));
+            let exe_hit = p.exe.as_deref().is_some_and(|e| {
+                path_is_inside(e, dir)
+                    || fs::canonicalize(e).is_ok_and(|ce| path_is_inside(&ce, dir))
+            });
+            let cwd_hit = p.cwd.as_deref().is_some_and(|c| {
+                path_is_inside(c, dir)
+                    || fs::canonicalize(c).is_ok_and(|cc| path_is_inside(&cc, dir))
+            });
             let cmd_hit = text_references_path(&p.cmd_joined, dir);
             if exe_hit || cwd_hit || cmd_hit {
                 hits.push(ProcessHit {
@@ -211,6 +218,33 @@ impl ProcessSnapshot {
                     || text_references_path(&p.cmd_joined, project)
                     || project_open_pids.contains(&p.pid))
         })
+    }
+
+    /// 保守识别「venv 内 bin/python 被调用」的运行态；裸 `python -m ...` 且 cwd 在外部时不判占用
+    pub fn matches_venv_runtime(&self, dir: &Path) -> Vec<ProcessHit> {
+        let norm_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !norm_dir.join("pyvenv.cfg").is_file() && !norm_dir.join("bin/python").exists() {
+            return Vec::new();
+        }
+        let bin_dir = norm_dir.join("bin");
+        self.procs
+            .iter()
+            .filter(|p| {
+                let Some(exe) = p.exe.as_deref() else {
+                    return false;
+                };
+                let Ok(exe_real) = fs::canonicalize(exe) else {
+                    return false;
+                };
+                let Some(argv0) = p.cmd_joined.split_whitespace().next() else {
+                    return false;
+                };
+                let argv0_path = Path::new(argv0);
+                argv0_path.starts_with(&bin_dir)
+                    && fs::canonicalize(argv0_path).is_ok_and(|av| av == exe_real)
+            })
+            .map(|p| self.hit_for_pid(p.pid))
+            .collect()
     }
 
     pub fn hit_for_pid(&self, pid: u32) -> ProcessHit {
@@ -385,4 +419,62 @@ pub fn toggle_freeze_pids(hits: &[ProcessHit]) -> Result<(bool, usize), String> 
         return Err(err);
     }
     Ok((should_freeze, affected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_dir_canonicalizes_symlinked_root() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let snap = ProcessSnapshot {
+                procs: vec![ProcInfo {
+                    pid: 42,
+                    name: "python".into(),
+                    exe: None,
+                    cwd: Some(real.clone()),
+                    cmd_joined: "python -m http.server".into(),
+                    rss_bytes: 0,
+                    paused: false,
+                }],
+            };
+            assert_eq!(snap.matches_dir(&link).len(), 1);
+        }
+    }
+
+    #[test]
+    fn venv_runtime_does_not_lock_shared_base_interpreter_process() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let venv = tmp.path().join("venv");
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let base = tmp.path().join("python3-base");
+        fs::write(&base, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink(&base, venv.join("bin/python")).unwrap();
+            let snap = ProcessSnapshot {
+                procs: vec![ProcInfo {
+                    pid: 7,
+                    name: "python3".into(),
+                    exe: Some(base.clone()),
+                    cwd: Some(tmp.path().to_path_buf()),
+                    cmd_joined: "python3 -m http.server".into(),
+                    rss_bytes: 0,
+                    paused: false,
+                }],
+            };
+            assert!(snap.matches_venv_runtime(&venv).is_empty());
+            assert!(snap.matches_dir(&venv).is_empty());
+        }
+    }
 }

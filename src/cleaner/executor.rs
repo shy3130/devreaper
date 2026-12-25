@@ -1,4 +1,4 @@
-use crate::cleaner::audit::append_audit;
+use crate::cleaner::audit::append_audit_with;
 use crate::cleaner::backup::backup_python_deps;
 use crate::cleaner::quarantine::QuarantineStore;
 use crate::cleaner::safety::validate_safe_target;
@@ -14,7 +14,68 @@ use crate::scanner::outputs::{self, is_build_output_name};
 use chrono::Utc;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+
+/// 轻量检查目录树（不跟随软链）在 window_secs 内是否有写入；返回写入、静默或超时/不可读三种状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecentWrite {
+    Modified,
+    Quiet,
+    TimedOut,
+}
+
+fn recent_write_within(path: &std::path::Path, window_secs: u64, budget: Duration) -> RecentWrite {
+    let deadline = Instant::now() + budget;
+    let window = Duration::from_secs(window_secs);
+    let now = SystemTime::now();
+    let is_recent = |meta: &fs::Metadata| {
+        meta.modified()
+            .ok()
+            .and_then(|mt| now.duration_since(mt).ok())
+            .is_none_or(|elapsed| elapsed < window)
+    };
+
+    let Ok(root_meta) = fs::symlink_metadata(path) else {
+        return RecentWrite::Modified;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return if is_recent(&root_meta) { RecentWrite::Modified } else { RecentWrite::Quiet };
+    }
+    if is_recent(&root_meta) {
+        return RecentWrite::Modified;
+    }
+
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            return RecentWrite::TimedOut;
+        };
+        for entry in rd {
+            if Instant::now() >= deadline {
+                return RecentWrite::TimedOut;
+            }
+            let Ok(entry) = entry else {
+                return RecentWrite::TimedOut;
+            };
+            match entry.file_type() {
+                Ok(ft) if ft.is_symlink() => continue,
+                Ok(_) => {}
+                Err(_) => return RecentWrite::TimedOut,
+            }
+            let meta = fs::symlink_metadata(entry.path()).map_err(|_| ()).ok();
+            let Some(meta) = meta else {
+                return RecentWrite::TimedOut;
+            };
+            if is_recent(&meta) {
+                return RecentWrite::Modified;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    RecentWrite::Quiet
+}
 
 /// 5 道防误删管道的最终执行器：执行前毫秒级二次验锁 -> 可选备份 -> 回收 -> 审计落盘
 pub fn execute_plan(
@@ -33,24 +94,29 @@ pub fn execute_plan_with_audit(
     skip_recent_write_secs: u64,
     write_audit: bool,
 ) -> CleanOutcome {
-    execute_on_volume(plan, action, config, skip_recent_write_secs, write_audit, None)
+    execute_on_volume_in_store(plan, action, config, skip_recent_write_secs, write_audit, None, None, false)
 }
 
-pub(crate) fn execute_on_volume(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_on_volume_in_store(
     plan: &CleanPlan,
     action: AuditAction,
     config: &Config,
     skip_recent_write_secs: u64,
     write_audit: bool,
     volume: Option<&str>,
+    store: Option<QuarantineStore>,
+    fail_closed_on_unconfirmed: bool,
 ) -> CleanOutcome {
-    execute_with_volume_check(
+    execute_with_volume_check_inner(
         plan,
         action,
         config,
         skip_recent_write_secs,
         write_audit,
         |path| volume.is_none_or(|key| crate::platform::disk::volume_matches(path, key)),
+        store,
+        fail_closed_on_unconfirmed,
     )
 }
 
@@ -62,6 +128,28 @@ pub(crate) fn execute_with_volume_check(
     skip_recent_write_secs: u64,
     write_audit: bool,
     volume_ok: impl Fn(&std::path::Path) -> bool,
+) -> CleanOutcome {
+    execute_with_volume_check_inner(
+        plan,
+        action,
+        config,
+        skip_recent_write_secs,
+        write_audit,
+        volume_ok,
+        None,
+        false,
+    )
+}
+
+fn execute_with_volume_check_inner(
+    plan: &CleanPlan,
+    action: AuditAction,
+    config: &Config,
+    skip_recent_write_secs: u64,
+    write_audit: bool,
+    volume_ok: impl Fn(&std::path::Path) -> bool,
+    store: Option<QuarantineStore>,
+    fail_closed_on_unconfirmed: bool,
 ) -> CleanOutcome {
     let mut outcome = CleanOutcome {
         succeeded: 0,
@@ -114,12 +202,44 @@ pub(crate) fn execute_with_volume_check(
     }
     target_paths.extend(projects.values().map(|(path, _)| path.clone()));
     let scheduled = (!projects.is_empty()).then(ScheduledTaskIndex::collect);
+    let quarantine_store = store.unwrap_or_else(QuarantineStore::default_store);
     let fresh_open = OpenFileSnapshot::capture_current_user();
+    if fresh_open.degraded {
+        let reason = crate::i18n::tr(
+            "无法确认文件句柄占用（句柄检测不可用），已跳过保护",
+            "Cannot verify open file handles (handle detection unavailable); skipped for safety",
+        )
+        .to_string();
+        for item in &plan.items {
+            outcome.skipped_runtime += 1;
+            outcome.skipped_details.push(SkipEntry {
+                path: item.path.clone(),
+                name: item.name.clone(),
+                reason: reason.clone(),
+            });
+            if write_audit {
+                let _ = append_audit_with(&AuditRecord {
+                    timestamp: Utc::now(),
+                    action,
+                    mode: Some(plan.mode),
+                    target_path: Some(item.path.clone()),
+                    target_name: item.name.clone(),
+                    bytes: item.size_bytes,
+                    backup_path: None,
+                    status: "skipped_unavailable".to_string(),
+                    message: reason.clone(),
+                }, quarantine_store.audit_log_path());
+            }
+        }
+        return outcome;
+    }
     let open_map = fresh_open.pids_holding_targets(&target_paths);
 
-    let backup_dir = Config::backups_dir();
-    let quarantine_store = QuarantineStore::default_store();
-
+    let backup_dir = quarantine_store
+        .root_dir_for_backup()
+        .parent()
+        .map(|p| p.join("backups"))
+        .unwrap_or_else(Config::backups_dir);
     for item in &plan.items {
         // 再次校验路径合法性
         if let Err(reason) = validate_safe_target(&item.path, config) {
@@ -173,8 +293,13 @@ pub(crate) fn execute_with_volume_check(
             }
         }
 
-        // 复核运行中进程与文件句柄
-        let proc_hits = fresh_procs.matches_dir(&item.path);
+        // 复核运行中进程与文件句柄（含 venv argv0 指向本环境解释器的保守检测）
+        let mut proc_hits = fresh_procs.matches_dir(&item.path);
+        for hit in fresh_procs.matches_venv_runtime(&item.path) {
+            if !proc_hits.iter().any(|p| p.pid == hit.pid) {
+                proc_hits.push(hit);
+            }
+        }
         let open_hits = open_map.get(&item.path).cloned().unwrap_or_default();
         if !proc_hits.is_empty() || !open_hits.is_empty() {
             let reason = if is_zh() {
@@ -197,7 +322,7 @@ pub(crate) fn execute_with_volume_check(
                 reason: reason.clone(),
             });
             if write_audit {
-                let _ = append_audit(&AuditRecord {
+                let _ = append_audit_with(&AuditRecord {
                     timestamp: Utc::now(),
                     action,
                     mode: Some(plan.mode),
@@ -207,33 +332,44 @@ pub(crate) fn execute_with_volume_check(
                     backup_path: None,
                     status: "skipped_busy".to_string(),
                     message: reason,
-                });
+                }, quarantine_store.audit_log_path());
             }
             continue;
         }
 
-        // 防止误删刚刚被新任务写入的目录（默认 60 秒竞态保护窗）
-        if skip_recent_write_secs > 0
-            && let Ok(meta) = fs::symlink_metadata(&item.path)
-            && let Ok(mtime) = meta.modified()
-            && let Ok(elapsed) = SystemTime::now().duration_since(mtime)
-            && elapsed < Duration::from_secs(skip_recent_write_secs)
-        {
-            let reason = if is_zh() {
-                format!("{} 秒前刚有写入变动，已跳过防竞态", elapsed.as_secs())
-            } else {
-                format!(
-                    "Modified {}s ago; skipped to prevent write race",
-                    elapsed.as_secs()
-                )
+        // 防止误删刚刚被新任务写入的目录（默认 60 秒竞态保护窗，含子目录最近写入）。
+        // 自动 guard 清理对「扫描超时/不可读未确认静默」fail-closed；用户已确认的手动 apply 放行超时以免误拦大目录。
+        if skip_recent_write_secs > 0 {
+            let rw = recent_write_within(
+                &item.path,
+                skip_recent_write_secs,
+                Duration::from_millis(200),
+            );
+            let block = match rw {
+                RecentWrite::Modified => true,
+                RecentWrite::Quiet => false,
+                RecentWrite::TimedOut => fail_closed_on_unconfirmed,
             };
-            outcome.skipped_runtime += 1;
-            outcome.skipped_details.push(SkipEntry {
-                path: item.path.clone(),
-                name: item.name.clone(),
-                reason,
-            });
-            continue;
+            if block {
+                let reason = if is_zh() {
+                    match rw {
+                        RecentWrite::TimedOut => format!("扫描超时或目录不可读，无法确认 {skip_recent_write_secs} 秒静默，自动清理已跳过"),
+                        _ => format!("{skip_recent_write_secs} 秒内刚有写入变动，已跳过防竞态"),
+                    }
+                } else {
+                    match rw {
+                        RecentWrite::TimedOut => format!("Walk timed out or directory unreadable; {skip_recent_write_secs}s quietness unconfirmed, auto-clean skipped"),
+                        _ => format!("Modified within {skip_recent_write_secs}s; skipped to prevent write race"),
+                    }
+                };
+                outcome.skipped_runtime += 1;
+                outcome.skipped_details.push(SkipEntry {
+                    path: item.path.clone(),
+                    name: item.name.clone(),
+                    reason,
+                });
+                continue;
+            }
         }
 
         let on_original_volume = |outcome: &mut CleanOutcome| {
@@ -299,7 +435,7 @@ pub(crate) fn execute_with_volume_check(
                     } else {
                         "ok"
                     };
-                    let _ = append_audit(&AuditRecord {
+                    let _ = append_audit_with(&AuditRecord {
                         timestamp: Utc::now(),
                         action,
                         mode: Some(plan.mode),
@@ -309,14 +445,14 @@ pub(crate) fn execute_with_volume_check(
                         backup_path,
                         status: status.to_string(),
                         message: item.reason.clone(),
-                    });
+                    }, quarantine_store.audit_log_path());
                 }
             }
             Err(err) => {
                 outcome.failed += 1;
                 outcome.errors.push(format!("{}: {err}", item.name));
                 if write_audit {
-                    let _ = append_audit(&AuditRecord {
+                    let _ = append_audit_with(&AuditRecord {
                         timestamp: Utc::now(),
                         action,
                         mode: Some(plan.mode),
@@ -326,11 +462,41 @@ pub(crate) fn execute_with_volume_check(
                         backup_path,
                         status: "error".to_string(),
                         message: err,
-                    });
+                    }, quarantine_store.audit_log_path());
                 }
             }
         }
     }
 
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_write_detects_nested_file_when_root_mtime_old() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("target");
+        let sub = root.join("debug");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("out.o"), b"obj").unwrap();
+
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        for dir in [&root, &sub] {
+            let times = fs::FileTimes::new().set_modified(old);
+            fs::File::open(dir).unwrap().set_times(times).unwrap();
+        }
+
+        assert_eq!(recent_write_within(&root, 60, Duration::from_millis(200)), RecentWrite::Modified);
+        assert_eq!(recent_write_within(&root, 60, Duration::ZERO), RecentWrite::TimedOut);
+
+        let times = fs::FileTimes::new().set_modified(old);
+        fs::File::open(sub.join("out.o"))
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        assert_eq!(recent_write_within(&root, 60, Duration::from_millis(200)), RecentWrite::Quiet);
+    }
 }

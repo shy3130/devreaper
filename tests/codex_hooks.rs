@@ -54,6 +54,14 @@ fn codex_setup_is_repeatable_and_preserves_unrelated_handlers() {
         );
         assert_eq!(group["hooks"][0]["timeout"], 5);
     }
+    assert_eq!(
+        applied["hooks"]["PreToolUse"][1]["matcher"],
+        "^(Bash|exec_command|shell)$"
+    );
+    assert_eq!(
+        applied["hooks"]["PostToolUse"][0]["matcher"],
+        "^(Bash|exec_command|shell|apply_patch)$"
+    );
     assert_eq!(setup(false, false).changed_count(), 0);
     applied["hooks"]["PreToolUse"][1]["hooks"]
         .as_array_mut()
@@ -186,6 +194,14 @@ fn codex_cli_pairs_shell_events_and_records_only_patch_destinations() {
             .any(|e| e.path.ends_with(".venv") && e.source == EnvSource::CreatedInSession)
     );
     assert!(ledger.temps.iter().any(|e| e.name == "run.log"));
+    // exec_command and shell tool names also match the configured Codex hooks
+    for tool in ["exec_command", "shell"] {
+        let mut exec_ev = json!({"hook_event_name":"PreToolUse","session_id":id,"turn_id":"t",
+          "cwd":cwd,"tool_name":tool,"tool_use_id":format!("{tool}-1"),"tool_input":{"command":"echo hi"}});
+        assert_eq!(run(home, &exec_ev), json!({}));
+        exec_ev["hook_event_name"] = json!("PostToolUse");
+        assert_eq!(run(home, &exec_ev), json!({}));
+    }
     let file = temp.join("patched.txt");
     let other = temp.join("unrelated");
     fs::write(&file, "ok").unwrap();

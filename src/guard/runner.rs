@@ -2,12 +2,9 @@ use crate::analyzer::build_tmp_groups;
 use crate::cleaner::audit::truncate_text_log_if_large;
 use crate::cleaner::{QuarantineStore, append_audit, plan_from_tmp_entries};
 use crate::config::Config;
-use crate::domain::{
-    AuditAction, AuditRecord, CleanMode, TmpDisposition, TmpEntry, format_bytes,
-};
+use crate::domain::{AuditAction, AuditRecord, CleanMode, TmpDisposition, TmpEntry, format_bytes};
 use crate::guard::history::ActivityLedger;
 use crate::i18n::{is_zh, tr};
-use crate::cleaner::executor::execute_on_volume;
 use crate::platform::disk::{monitored_disks_for_paths, volume_key, volume_matches};
 use crate::platform::notify::send_notification;
 use crate::platform::open_files::OpenFileSnapshot;
@@ -76,15 +73,39 @@ impl GuardEngine {
             .ok()
             .and_then(|m| m.modified().ok());
         if current_mtime != self.config_mtime {
-            self.config = Config::load();
-            self.config_mtime = current_mtime;
-            return true;
+            if let Ok(config) = Config::read_checked() {
+                self.config = config;
+                self.config_mtime = current_mtime;
+                return true;
+            }
         }
         false
     }
 
     /// 执行单次轻量巡检（不遍历全盘，未改动目录零 I/O，支持多卷分别预警）
     pub fn run_once(&mut self, dry_run: bool) -> GuardCycleReport {
+        if !dry_run && let Err(e) = Config::read_checked() {
+            eprintln!(
+                "[{}] config.toml 读取/解析失败，本轮跳过自动回收与清除: {e}",
+                Utc::now().format("%Y-%m-%d %H:%M:%S")
+            );
+            let watch_paths = self.config.resolved_project_roots();
+            let disk_available_bytes = monitored_disks_for_paths(&watch_paths)
+                .iter()
+                .map(|d| d.available_bytes)
+                .min()
+                .unwrap_or(u64::MAX);
+            return GuardCycleReport {
+                disk_available_bytes,
+                tmp_total_bytes: 0,
+                reaped_items: 0,
+                freed_bytes: 0,
+                quarantined_bytes: 0,
+                purged_quarantine_items: 0,
+                purged_quarantine_bytes: 0,
+                low_disk_alerted: false,
+            };
+        }
         let now = Utc::now();
         let procs = ProcessSnapshot::capture();
 
@@ -128,22 +149,27 @@ impl GuardEngine {
         let low_threshold = (self.config.guard.low_disk_alert_gb * 1024.0 * 1024.0 * 1024.0) as u64;
         let emergency_threshold =
             (self.config.quarantine.emergency_free_gb * 1024.0 * 1024.0 * 1024.0) as u64;
-        let volumes: HashMap<_, _> = disks.iter()
-            .filter(|d| d.dev_id != 0 && crate::platform::disk::path_dev_id(&d.mount_point) == d.dev_id)
+        let volumes: HashMap<_, _> = disks
+            .iter()
+            .filter(|d| {
+                d.dev_id != 0 && crate::platform::disk::path_dev_id(&d.mount_point) == d.dev_id
+            })
             .map(|d| (d.dev_id, (volume_key(&d.mount_point), d.available_bytes)))
             .collect();
         let cooldown = Duration::from_secs(self.config.guard.notify_cooldown_minutes * 60);
 
         for disk in &disks {
-            if disk.available_bytes < emergency_threshold && !dry_run
-                && volumes.get(&disk.dev_id).is_some_and(|(key, _)| volume_matches(&disk.mount_point, key))
+            if disk.available_bytes < emergency_threshold
+                && !dry_run
+                && volumes
+                    .get(&disk.dev_id)
+                    .is_some_and(|(key, _)| volume_matches(&disk.mount_point, key))
             {
                 let need = emergency_threshold.saturating_sub(disk.available_bytes)
                     + (5 * 1024 * 1024 * 1024);
                 let emg = q_store.purge_emergency(Some(disk.dev_id), need, true);
                 purged_quarantine_items += emg.purged_count;
-                purged_quarantine_bytes =
-                    purged_quarantine_bytes.saturating_add(emg.freed_bytes);
+                purged_quarantine_bytes = purged_quarantine_bytes.saturating_add(emg.freed_bytes);
             }
             if disk.available_bytes < low_threshold {
                 let can_notify = self
@@ -206,18 +232,27 @@ impl GuardEngine {
         // 4. 仅当超过上限水位时才做 open_files 检查并按最旧优先滚删至上限的 75%（防震荡滞回）
         if tmp_total_bytes > tmp_limit_bytes {
             let open_files = OpenFileSnapshot::capture_current_user();
-            let (groups, _) = build_tmp_groups(
-                tmp_raw.entries,
-                &self.config,
-                &procs,
-                &open_files,
-                now,
-            );
+            if open_files.degraded && !dry_run {
+                return GuardCycleReport {
+                    disk_available_bytes,
+                    tmp_total_bytes,
+                    reaped_items: 0,
+                    freed_bytes: 0,
+                    quarantined_bytes: 0,
+                    purged_quarantine_items,
+                    purged_quarantine_bytes,
+                    low_disk_alerted,
+                };
+            }
+            let (groups, _) =
+                build_tmp_groups(tmp_raw.entries, &self.config, &procs, &open_files, now);
 
             let mut reclaimable: Vec<&TmpEntry> = groups
                 .iter()
                 .flat_map(|g| g.entries.iter())
-                .filter(|e| e.disposition == TmpDisposition::Reclaimable && volumes.contains_key(&e.dev_id))
+                .filter(|e| {
+                    e.disposition == TmpDisposition::Reclaimable && volumes.contains_key(&e.dev_id)
+                })
                 .collect();
             // 最旧优先回收
             reclaimable.sort_by_key(|a| a.modified_at);
@@ -242,8 +277,14 @@ impl GuardEngine {
                 by_device.entry(entry.dev_id).or_default().push(entry);
             }
             for (dev, entries) in by_device {
-                let Some((key, available)) = volumes.get(&dev) else { continue };
-                let mode = reap_mode(&self.config.guard.auto_reap_mode, *available, emergency_threshold);
+                let Some((key, available)) = volumes.get(&dev) else {
+                    continue;
+                };
+                let mode = reap_mode(
+                    &self.config.guard.auto_reap_mode,
+                    *available,
+                    emergency_threshold,
+                );
                 let plan = plan_from_tmp_entries(&entries, mode, false, &self.config);
                 if dry_run {
                     reaped_items += plan.items.len();
@@ -253,8 +294,15 @@ impl GuardEngine {
                         freed_bytes += plan.total_reclaim_bytes();
                     }
                 } else if !plan.items.is_empty() {
-                    let outcome = execute_on_volume(
-                        &plan, AuditAction::GuardAutoReap, &self.config, 60, true, Some(key),
+                    let outcome = crate::cleaner::executor::execute_on_volume_in_store(
+                        &plan,
+                        AuditAction::GuardAutoReap,
+                        &self.config,
+                        60,
+                        true,
+                        Some(key),
+                        None,
+                        true,
                     );
                     reaped_items += outcome.succeeded;
                     freed_bytes += outcome.freed_bytes;
@@ -262,16 +310,23 @@ impl GuardEngine {
                 }
             }
 
-            if !dry_run && reaped_items > 0
-                && self.last_reap_notify.is_none_or(|t| t.elapsed() >= cooldown)
+            if !dry_run
+                && reaped_items > 0
+                && self
+                    .last_reap_notify
+                    .is_none_or(|t| t.elapsed() >= cooldown)
             {
                 self.last_reap_notify = Some(Instant::now());
                 let quarantined = format_bytes(quarantined_bytes);
                 let freed = format_bytes(freed_bytes);
                 let msg = if is_zh() {
-                    format!("临时目录超限，处理 {reaped_items} 项，隔离 {quarantined}，回收 {freed}")
+                    format!(
+                        "临时目录超限，处理 {reaped_items} 项，隔离 {quarantined}，回收 {freed}"
+                    )
                 } else {
-                    format!("Temp limit exceeded. {reaped_items} items processed, {quarantined} quarantined, {freed} reclaimed")
+                    format!(
+                        "Temp limit exceeded. {reaped_items} items processed, {quarantined} quarantined, {freed} reclaimed"
+                    )
                 };
                 send_notification(tr("devreaper 自动清理", "devreaper Auto Temp Reap"), &msg);
             }
@@ -290,6 +345,15 @@ impl GuardEngine {
     }
 
     pub fn run_loop(&mut self, stop: Arc<AtomicBool>) {
+        let data_dir = Config::data_dir();
+        if let Err(e) = fs::create_dir_all(&data_dir) {
+            eprintln!("无法创建 guard 数据目录: {e}");
+            return;
+        }
+        let Some(_lock) = try_acquire_guard_lock(&data_dir.join("guard.lock")) else {
+            eprintln!("已有另一个 guard run 实例在运行，本实例退出");
+            return;
+        };
         let guard_log = Config::guard_log_path();
         while !stop.load(Ordering::Relaxed) {
             if self.reload_config_if_changed() {
@@ -338,6 +402,18 @@ impl GuardEngine {
     }
 }
 
+fn try_acquire_guard_lock(path: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 /// 从可执行文件路径（如 `.../project/.venv/bin/python3`）反推虚拟环境根目录
 fn extract_venv_root(exe: &Path) -> Option<PathBuf> {
     let mut cur = exe.parent()?;
@@ -360,5 +436,15 @@ mod tests {
         assert_eq!(reap_mode("quarantine", 15, 15), CleanMode::Quarantine);
         assert_eq!(reap_mode("trash", 120, 15), CleanMode::Trash);
         assert_eq!(reap_mode("permanent", 120, 15), CleanMode::Permanent);
+    }
+
+    #[test]
+    fn guard_lock_excludes_second_holder_until_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("guard.lock");
+        let first = try_acquire_guard_lock(&lock_path).expect("first lock");
+        assert!(try_acquire_guard_lock(&lock_path).is_none());
+        drop(first);
+        assert!(try_acquire_guard_lock(&lock_path).is_some());
     }
 }

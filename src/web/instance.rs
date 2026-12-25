@@ -26,6 +26,8 @@ struct Endpoint {
     pid: u32,
     port: u16,
     token: String,
+    #[serde(default)]
+    instance_id: String,
 }
 
 impl Lease {
@@ -34,11 +36,20 @@ impl Lease {
             pid: std::process::id(),
             port: server.addr.port(),
             token: server.token.clone(),
+            instance_id: server.instance_id.clone(),
         };
         // Keep the authenticated URL private and publish only a complete record.
         let mut file = tempfile::NamedTempFile::new_in(self.state.parent().unwrap())?;
         serde_json::to_writer(&mut file, &endpoint)?;
         file.persist(&self.state)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.state, fs::Permissions::from_mode(0o600))?;
+            if let Some(parent) = self.state.parent() {
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
         Ok(())
     }
 }
@@ -59,7 +70,11 @@ impl Endpoint {
         }
         // Do not send a credential to a stale or reassigned port.
         self.health().is_ok_and(|body| {
-            body["ok"] == true && body["service"] == "devreaper-web" && body["pid"] == self.pid
+            body["ok"] == true
+                && body["service"] == "devreaper-web"
+                && body["pid"] == self.pid
+                && !self.instance_id.is_empty()
+                && body["instance_id"] == self.instance_id
         })
     }
 

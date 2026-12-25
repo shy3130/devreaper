@@ -538,8 +538,13 @@ pub fn discover_all_envs(config: &Config) -> Vec<RawEnv> {
 pub fn discover_env_candidates(
     config: &Config,
 ) -> Vec<(EnvKind, String, PathBuf, Option<PathBuf>)> {
-    let detectors: Vec<Box<dyn EnvDetector>> =
-        vec![Box::new(ProjectEnvDetector), Box::new(CentralEnvDetector)];
+    // 显式限定项目根且不扫全盘时，不混入中央环境（uv/poetry/conda 等全局目录）
+    let scoped_only = !config.scan.project_roots.is_empty() && !config.scan.scan_home_wide;
+    let detectors: Vec<Box<dyn EnvDetector>> = if scoped_only {
+        vec![Box::new(ProjectEnvDetector)]
+    } else {
+        vec![Box::new(ProjectEnvDetector), Box::new(CentralEnvDetector)]
+    };
 
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();

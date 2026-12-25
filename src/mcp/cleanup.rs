@@ -1,5 +1,5 @@
 use super::{McpServer, app_err, volume_error, wrong_volume};
-use crate::cleaner::executor::execute_on_volume;
+use crate::cleaner::executor::execute_on_volume_in_store;
 use crate::cleaner::validate_safe_target;
 use crate::config::Config;
 use crate::domain::{
@@ -108,13 +108,15 @@ impl McpServer {
             skipped: Vec::new(),
         };
 
-        let outcome = execute_on_volume(
+        let outcome = execute_on_volume_in_store(
             &plan,
             AuditAction::ManualClean,
             &cfg,
             0,
             true,
             args["volume_key"].as_str(),
+            Some(self.quarantine_store.clone()),
+            false,
         );
         if outcome.succeeded == 0 {
             let reason = outcome
@@ -183,6 +185,7 @@ impl McpServer {
             skipped: Vec::new(),
         };
         let mut seen = Vec::<PathBuf>::new();
+        let mut skipped_details: Vec<Value> = Vec::new();
         for requested in paths {
             if requested
                 .as_str()
@@ -190,15 +193,26 @@ impl McpServer {
             {
                 return volume_error();
             }
-            let Ok((path, name, kind)) =
-                self.validate_env_action_target(&json!({"path":requested}), cfg)
-            else {
-                continue;
+            let path_str = requested.as_str().unwrap_or("").to_string();
+            let (path, name, kind) = match self.validate_env_action_target(&json!({"path":requested}), cfg)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let reason = e["structuredContent"]["message"]
+                        .as_str()
+                        .or_else(|| e["content"][0]["text"].as_str())
+                        .unwrap_or("validation failed")
+                        .to_string();
+                    skipped_details.push(json!({"path": path_str, "reason": reason}));
+                    continue;
+                }
             };
             if !kind.is_build_artifact() || !cfg.scan.include_build_artifacts {
+                skipped_details.push(json!({"path": path_str, "reason": "not a recognized build artifact directory or build artifacts disabled"}));
                 continue;
             }
             let Ok(real) = fs::canonicalize(&path) else {
+                skipped_details.push(json!({"path": path_str, "reason": "cannot canonicalize path"}));
                 continue;
             };
             if seen
@@ -219,21 +233,43 @@ impl McpServer {
             });
         }
         if args.get("apply") != Some(&Value::Bool(true)) {
-            return json!({"content":[{"type":"text","text":"Preview"}],"structuredContent":{
-                "ok":true,"dry_run":true,"item_count":plan.items.len(),"size_bytes":plan.total_reclaim_bytes()
+            let ok = !plan.items.is_empty() || paths.is_empty();
+            let text = if ok {
+                "Preview".to_string()
+            } else {
+                format!("Preview: 0 items valid, {} skipped", skipped_details.len())
+            };
+            return json!({"content":[{"type":"text","text":text}],"structuredContent":{
+                "ok":ok,"dry_run":true,"item_count":plan.items.len(),"size_bytes":plan.total_reclaim_bytes(),
+                "skipped_details": skipped_details
             }});
         }
-        let outcome = execute_on_volume(
+        let outcome = execute_on_volume_in_store(
             &plan,
             AuditAction::ManualClean,
             cfg,
             0,
             true,
             args["volume_key"].as_str(),
+            Some(self.quarantine_store.clone()),
+            false,
         );
-        json!({"content":[{"type":"text","text":format!("{} / {}",outcome.succeeded,paths.len())}],
-            "structuredContent":{"ok":outcome.succeeded == paths.len(),"moved":outcome.succeeded_paths,
-                "size_bytes":outcome.quarantined_bytes,"skipped":paths.len()-outcome.succeeded}})
+        let mut all_skipped: Vec<Value> = skipped_details;
+        all_skipped.extend(outcome.skipped_details.iter().map(|s| {
+            json!({"path": s.path.display().to_string(), "reason": s.reason})
+        }));
+        let ok = outcome.failed == 0 && (outcome.succeeded > 0 || paths.is_empty());
+        let mut text = format!("{} / {}", outcome.succeeded, paths.len());
+        if !all_skipped.is_empty() {
+            let reasons: Vec<String> = all_skipped.iter().map(|s| {
+                format!("{} ({})", s["path"].as_str().unwrap_or("?"), s["reason"].as_str().unwrap_or(""))
+            }).collect();
+            text.push_str(&format!(" — skipped: {}", reasons.join("; ")));
+        }
+        json!({"content":[{"type":"text","text":text}],
+            "structuredContent":{"ok":ok,"moved":outcome.succeeded_paths,
+                "size_bytes":outcome.quarantined_bytes,"skipped":paths.len()-outcome.succeeded,
+                "skipped_details":all_skipped}})
     }
 
     pub(super) fn tool_purge_env(&mut self, args: &Value) -> Value {
@@ -291,13 +327,15 @@ impl McpServer {
             skipped: Vec::new(),
         };
 
-        let outcome = execute_on_volume(
+        let outcome = execute_on_volume_in_store(
             &plan,
             AuditAction::ManualClean,
             &cfg,
             0,
             true,
             args["volume_key"].as_str(),
+            Some(self.quarantine_store.clone()),
+            false,
         );
         if outcome.succeeded == 0 {
             let reason = outcome
@@ -315,8 +353,13 @@ impl McpServer {
             return app_err(&reason);
         }
 
-        let freed = outcome.freed_bytes.max(sz);
-        let msg = if is_zh() {
+        let freed = if outcome.succeeded > 0 { outcome.freed_bytes } else { 0 };
+        let skipped_reasons: Vec<String> = outcome
+            .skipped_details
+            .iter()
+            .map(|s| format!("{}: {}", s.name, s.reason))
+            .collect();
+        let mut msg = if is_zh() {
             format!(
                 "已永久释放环境 {}（释放 {}，不可撤回）",
                 name,
@@ -329,14 +372,21 @@ impl McpServer {
                 format_bytes(freed)
             )
         };
+        if !skipped_reasons.is_empty() {
+            msg.push_str(&format!(
+                " [skipped: {}]",
+                skipped_reasons.join("; ")
+            ));
+        }
 
         json!({
             "content": [{ "type": "text", "text": msg }],
             "structuredContent": {
-                "ok": true,
+                "ok": outcome.succeeded > 0 && outcome.failed == 0,
                 "permanent": true,
                 "freed_bytes": freed,
                 "size_bytes": sz,
+                "skipped_details": outcome.skipped_details.iter().map(|s| json!({"path": s.path.display().to_string(), "name": s.name, "reason": s.reason})).collect::<Vec<_>>(),
                 "message": msg
             }
         })
@@ -491,13 +541,15 @@ impl McpServer {
             skipped: Vec::new(),
         };
 
-        let outcome = execute_on_volume(
+        let outcome = execute_on_volume_in_store(
             &plan,
             AuditAction::ManualClean,
             &cfg,
             0,
             true,
             args["volume_key"].as_str(),
+            Some(self.quarantine_store.clone()),
+            false,
         );
         if outcome.succeeded == 0 {
             let reason = outcome
@@ -605,13 +657,15 @@ impl McpServer {
             skipped: Vec::new(),
         };
 
-        let outcome = execute_on_volume(
+        let outcome = execute_on_volume_in_store(
             &plan,
             AuditAction::ManualClean,
             &cfg,
             0,
             true,
             args["volume_key"].as_str(),
+            Some(self.quarantine_store.clone()),
+            false,
         );
         if outcome.succeeded == 0 {
             let reason = outcome

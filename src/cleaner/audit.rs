@@ -11,6 +11,13 @@ pub fn append_audit(record: &AuditRecord) -> Result<(), String> {
     append_audit_to(&Config::audit_log_path(), record)
 }
 
+pub fn append_audit_with(record: &AuditRecord, path: Option<&Path>) -> Result<(), String> {
+    match path {
+        Some(p) => append_audit_to(p, record),
+        None => append_audit(record),
+    }
+}
+
 pub fn append_audit_to(path: &Path, record: &AuditRecord) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建审计日志目录失败: {e}"))?;
@@ -43,10 +50,15 @@ pub fn rotate_jsonl_if_needed(path: &Path, max_bytes: u64, keep_lines: usize) ->
     if !trimmed.is_empty() {
         trimmed.push('\n');
     }
-    let tmp = path.with_extension("jsonl.tmp");
-    fs::write(&tmp, trimmed).map_err(|e| format!("写入临时轮转日志失败: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("替换轮转日志失败: {e}"))?;
-    Ok(true)
+    let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    let result = (|| {
+        fs::write(&tmp, trimmed).map_err(|e| format!("写入临时轮转日志失败: {e}"))?;
+        fs::rename(&tmp, path).map_err(|e| format!("替换轮转日志失败: {e}"))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map(|_| true)
 }
 
 /// 就地截断纯文本日志（如 `guard.log`），保留相同 inode 以便 `launchd`/`systemd` 重定向句柄持续写入

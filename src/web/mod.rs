@@ -8,13 +8,14 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const MAX_ACTIVE_CONNECTIONS: usize = 32;
 const TOKEN_BYTES: usize = 24;
 
 fn console_url(port: u16, token: &str) -> String {
@@ -24,11 +25,21 @@ fn console_url(port: u16, token: &str) -> String {
 struct WebTools {
     live: LiveStateReader,
     server: Mutex<McpServer>,
+    instance_id: String,
+}
+
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub struct RunningWebServer {
     pub addr: SocketAddr,
     pub token: String,
+    pub instance_id: String,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -71,11 +82,14 @@ pub fn start_web_server(port: u16, mcp_server: McpServer) -> Result<RunningWebSe
         .map_err(|e| format!("Failed to configure listener: {e}"))?;
 
     let token = generate_session_token();
+    let instance_id = token[..16].to_string();
     let shutdown = Arc::new(AtomicBool::new(false));
     let state = Arc::new(WebTools {
         live: mcp_server.live_reader(),
         server: Mutex::new(mcp_server),
+        instance_id: instance_id.clone(),
     });
+    let active = Arc::new(AtomicUsize::new(0));
 
     let shutdown_clone = Arc::clone(&shutdown);
     let token_clone = token.clone();
@@ -88,9 +102,19 @@ pub fn start_web_server(port: u16, mcp_server: McpServer) -> Result<RunningWebSe
                     if shutdown_clone.load(Ordering::Relaxed) {
                         break;
                     }
+                    let prev = active.fetch_add(1, Ordering::Relaxed);
+                    if prev >= MAX_ACTIVE_CONNECTIONS {
+                        active.fetch_sub(1, Ordering::Relaxed);
+                        let mut s = stream;
+                        let _ = s.set_nonblocking(true);
+                        write_response(&mut s, 503, "application/json; charset=utf-8", b"{\"error\":\"Too many concurrent connections\"}", &[]);
+                        continue;
+                    }
                     let state_ref = Arc::clone(&state);
                     let tok = token_clone.clone();
+                    let slot = ConnectionSlot(Arc::clone(&active));
                     thread::spawn(move || {
+                        let _slot = slot;
                         handle_connection(stream, &state_ref, &tok, port_actual);
                     });
                 }
@@ -107,38 +131,51 @@ pub fn start_web_server(port: u16, mcp_server: McpServer) -> Result<RunningWebSe
     Ok(RunningWebServer {
         addr,
         token,
+        instance_id,
         shutdown,
         handle: Some(handle),
     })
 }
 
 /// 前台运行 `devreaper ui` 本地 Web 控制台，支持自动打开浏览器与 Ctrl+C 优雅退出
-pub fn run_web_ui(port: u16, no_open: bool) -> Result<(), String> {
-    let lease = match instance::claim().map_err(|e| e.to_string())? {
-        instance::Instance::Start(lease) => lease,
-        instance::Instance::Reuse { port: active, url } => {
-            if port != 0 && port != active {
-                if is_zh() {
-                    eprintln!("控制台已在端口 {active} 运行，未另开端口 {port}。");
-                } else {
-                    eprintln!("Console already running on port {active}. Port {port} was not opened.");
+pub fn run_web_ui(port: u16, no_open: bool, dedicated: bool) -> Result<(), String> {
+    let lease = if dedicated {
+        None
+    } else {
+        match instance::claim().map_err(|e| e.to_string())? {
+            instance::Instance::Start(lease) => Some(lease),
+            instance::Instance::Reuse { port: active, url } => {
+                if port != 0 && port != active {
+                    if is_zh() {
+                        eprintln!("控制台已在端口 {active} 运行，未另开端口 {port}。");
+                    } else {
+                        eprintln!("Console already running on port {active}. Port {port} was not opened.");
+                    }
                 }
+                println!(
+                    "{}\n  {url}",
+                    tr("复用已启动的 DevReaper 控制台", "Reusing the running DevReaper console")
+                );
+                if !no_open {
+                    open_console(&url);
+                }
+                return Ok(());
             }
-            println!(
-                "{}\n  {url}",
-                tr("复用已启动的 DevReaper 控制台", "Reusing the running DevReaper console")
-            );
-            if !no_open {
-                open_console(&url);
-            }
-            return Ok(());
         }
     };
     let mut server = start_web_server(port, McpServer::default_server())?;
     let term = Arc::new(AtomicBool::new(false));
     crate::platform::register_term_signal(Arc::clone(&term));
-    lease.publish(&server).map_err(|e| e.to_string())?;
+    if let Some(lease) = &lease {
+        lease.publish(&server).map_err(|e| e.to_string())?;
+    }
     let url = server.auth_url();
+    if dedicated {
+        println!(
+            "{}\n  {url}",
+            tr("DevReaper 专用控制台已启动", "Dedicated DevReaper console started")
+        );
+    }
 
     if is_zh() {
         println!("devreaper Web 控制台已启动（仅限本机 127.0.0.1 访问）：");
@@ -165,8 +202,16 @@ pub fn run_web_ui(port: u16, no_open: bool) -> Result<(), String> {
     }
 
     // This runs outside request handling. Never run the system-wide guard from the UI.
+    #[cfg(unix)]
+    let initial_ppid = unsafe { libc::getppid() };
     let mut next_task_expiry = std::time::Instant::now();
     while !term.load(Ordering::Relaxed) {
+        // 父进程（终端 shell / 桌面启动器）退出后自动停止，避免留下无人管理的孤儿服务。
+        // 由 launchd 直接拉起（ppid=1）时不启用该检查。
+        #[cfg(unix)]
+        if initial_ppid > 1 && unsafe { libc::getppid() } != initial_ppid {
+            break;
+        }
         if std::time::Instant::now() >= next_task_expiry {
             if crate::config::Config::data_dir().join("tasks").is_dir() {
                 crate::cleaner::QuarantineStore::default_store().purge_expired_tasks();
@@ -298,6 +343,7 @@ fn handle_connection(
             "ok": true,
             "service": "devreaper-web",
             "pid": std::process::id(),
+            "instance_id": tools.instance_id,
             "version": env!("CARGO_PKG_VERSION"),
         })
         .to_string();
@@ -354,6 +400,11 @@ fn handle_connection(
                 ("X-Frame-Options", "DENY"),
             ],
         );
+        return;
+    }
+
+    if method == "POST" && path.starts_with("/api/") && !headers.contains_key("content-length") {
+        write_response(&mut writer, 411, "application/json; charset=utf-8", b"{\"error\":\"Content-Length header is required\"}", &[]);
         return;
     }
 
@@ -475,7 +526,9 @@ fn write_response(
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        411 => "Length Required",
         413 => "Payload Too Large",
+        503 => "Service Unavailable",
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     };

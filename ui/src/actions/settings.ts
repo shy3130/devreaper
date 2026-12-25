@@ -39,6 +39,7 @@ export async function runSetLanguage(pref: LangPref) {
 }
 
 export async function runToggleGuard(action: 'install' | 'uninstall') {
+  if (ui.busyKey) return;
   ui.busyKey = 'guard';
   render();
   try {
@@ -61,6 +62,7 @@ export async function runToggleGuard(action: 'install' | 'uninstall') {
 }
 
 export async function runUpdateConfig(key: string, value: string | number | boolean): Promise<boolean> {
+  if (ui.busyKey) return false;
   ui.busyKey = `cfg:${key}`;
   render();
   try {

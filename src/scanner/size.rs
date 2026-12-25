@@ -22,6 +22,9 @@ pub struct SizeCache {
 
 impl SizeCache {
     pub fn measure(&mut self, path: &Path) -> DirSize {
+        if is_volatile_tmp(path) {
+            return measure_path(path);
+        }
         let mtime = fs::symlink_metadata(path)
             .ok()
             .and_then(|m| m.modified().ok());
@@ -61,6 +64,10 @@ impl SizeCache {
         let mut misses: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
 
         for p in paths {
+            if is_volatile_tmp(p) {
+                misses.push((p.clone(), None));
+                continue;
+            }
             let mtime = fs::symlink_metadata(p).ok().and_then(|m| m.modified().ok());
             if let Some(mt) = mtime
                 && let Some((cached_mt, cached_size)) = self.entries.get(p)
@@ -91,6 +98,14 @@ impl SizeCache {
 
         results
     }
+}
+
+/// tmp / 守护高频写入目录的子项变动不会改变顶层根 mtime，不走根 mtime 缓存以免旧体积误导配额判断
+fn is_volatile_tmp(path: &Path) -> bool {
+    path.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        s == "tmp" || s == "Temp" || s == "T" || s.starts_with("TemporaryItems")
+    }) || std::env::temp_dir().as_os_str() != "" && path.starts_with(std::env::temp_dir())
 }
 
 /// 高速无锁迭代目录算大小（外层通过 rayon 多核并行，彻底避免嵌套线程池死锁；

@@ -75,6 +75,7 @@ function Resolve-LatestVersion {
 if ($Uninstall) {
     $binPath = Join-Path $InstallDir "devreaper.exe"
     if (Test-Path $binPath) {
+        try { & $binPath guard uninstall 2>$null | Out-Null } catch { }
         Remove-Item -Path $binPath -Force
         Write-Host "Removed $binPath"
     } else {

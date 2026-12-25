@@ -20,6 +20,8 @@ pub fn remove_permanent(path: &Path) -> Result<(), String> {
         }
         Ok(())
     } else if meta.file_type().is_dir() {
+        #[cfg(unix)]
+        ensure_no_nested_mounts(path, std::os::unix::fs::MetadataExt::dev(&meta))?;
         match fs::remove_dir_all(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::PermissionDenied => {
@@ -32,6 +34,36 @@ pub fn remove_permanent(path: &Path) -> Result<(), String> {
     } else {
         Err("拒绝删除非普通文件/目录（如 Socket 或管道）".to_string())
     }
+}
+
+#[cfg(unix)]
+fn ensure_no_nested_mounts(root: &Path, root_dev: u64) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            // symlink_metadata 绝不跟随软链接，挂载点检查也只看本卷内子目录
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.dev() != root_dev {
+                return Err(format!(
+                    "目录内包含跨设备嵌套挂载点，拒绝删除: {}",
+                    entry.path().display()
+                ));
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn make_entry_writable(path: &Path, meta: &fs::Metadata) {

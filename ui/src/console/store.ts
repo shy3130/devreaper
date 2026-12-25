@@ -68,9 +68,10 @@ class ConsoleState {
   autoRefresh = true;
   pendingAction: PendingAction | null = null;
   busyKey: string | null = null;
+  restoreConflictId: string | null = null;
   copiedPath: string | null = null;
   promptWasSent = false;
-  toast: { text: string; isErr?: boolean; undoId?: string } | null = null;
+  toast: { text: string; isErr?: boolean; undoId?: string; conflictRestoreId?: string } | null = null;
   canSendMessage = false;
 
   hostLocale = '';

@@ -4,8 +4,7 @@ use crate::i18n::{is_zh, tr};
 use crate::platform::service::service_manager_label;
 use crate::tui::state::{AppState, GuardAction, GuardServiceAction};
 use crate::tui::theme::{
-    Theme, animated_wave_bar, pulse_dot, pulse_green, truncate_middle,
-    truncate_width,
+    Theme, animated_wave_bar, pulse_dot, pulse_green, truncate_middle, truncate_width,
 };
 use chrono::Utc;
 use ratatui::Frame;
@@ -78,7 +77,11 @@ fn render_status(f: &mut Frame, area: Rect, state: &mut AppState) {
             } else {
                 format!("System Guard ({svc})")
             },
-            if gs.running { Theme::GREEN } else { Theme::AMBER },
+            if gs.running {
+                Theme::GREEN
+            } else {
+                Theme::AMBER
+            },
         )),
         hdr_cols[0],
     );
@@ -95,7 +98,10 @@ fn render_status(f: &mut Frame, area: Rect, state: &mut AppState) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!(" · {}", gs.rss_bytes.map(format_bytes).unwrap_or_else(|| "-".into())),
+                format!(
+                    " · {}",
+                    gs.rss_bytes.map(format_bytes).unwrap_or_else(|| "-".into())
+                ),
                 Style::default().fg(Theme::MUTED),
             ),
         ])
@@ -200,7 +206,10 @@ fn render_status(f: &mut Frame, area: Rect, state: &mut AppState) {
             if let Some(pid) = gs.pid {
                 format!(
                     "PID {pid} · {}",
-                    tr("每分钟低开销巡检，未变目录零扫描", "Low-overhead 60s check with mtime cache")
+                    tr(
+                        "每分钟低开销巡检，未变目录零扫描",
+                        "Low-overhead 60s check with mtime cache"
+                    )
                 )
             } else {
                 tr(
@@ -255,7 +264,10 @@ fn render_rules(f: &mut Frame, area: Rect, state: &AppState) {
         .constraints([Constraint::Min(14), Constraint::Length(14)])
         .split(sections[0]);
     f.render_widget(
-        Paragraph::new(Theme::panel_title(tr("生效策略", "Active Policy"), Theme::ACCENT)),
+        Paragraph::new(Theme::panel_title(
+            tr("生效策略", "Active Policy"),
+            Theme::ACCENT,
+        )),
         hdr_cols[0],
     );
     f.render_widget(
@@ -317,7 +329,10 @@ fn render_rules(f: &mut Frame, area: Rect, state: &AppState) {
         vec![
             (
                 "Interval  ",
-                format!("Every {}s (mtime-cached, zero idle walk)", g.interval_seconds),
+                format!(
+                    "Every {}s (mtime-cached, zero idle walk)",
+                    g.interval_seconds
+                ),
                 Theme::TEXT,
             ),
             (
@@ -419,19 +434,38 @@ fn render_quarantine(f: &mut Frame, area: Rect, state: &mut AppState) {
                     ),
                     Style::default().fg(Theme::SUBTEXT),
                 ),
+                Line::raw(""),
+                Line::styled(
+                    if state.quarantine_unavailable.is_empty() {
+                        String::new()
+                    } else if is_zh() {
+                        format!(
+                            "⚠ 另有 {} 项位于未挂载磁盘/暂不可读（元数据已保留）",
+                            state.quarantine_unavailable.len()
+                        )
+                    } else {
+                        format!(
+                            "⚠ {} more item(s) on unmounted/unreadable volumes (records kept)",
+                            state.quarantine_unavailable.len()
+                        )
+                    },
+                    Style::default().fg(Theme::AMBER),
+                ),
             ]),
             inner,
         );
         return;
     }
 
+    let has_unavailable = !state.quarantine_unavailable.is_empty();
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // 抬头
-            Constraint::Length(2), // 4 按钮 + 分隔线
-            Constraint::Min(2),    // 隔离列表
-            Constraint::Length(2), // 底部原路径托盘
+            Constraint::Length(1),                                   // 抬头
+            Constraint::Length(2),                                   // 4 按钮 + 分隔线
+            Constraint::Length(if has_unavailable { 1 } else { 0 }), // 离线隔离项提示
+            Constraint::Min(2),                                      // 隔离列表
+            Constraint::Length(2),                                   // 底部原路径托盘
         ])
         .split(inner);
 
@@ -514,10 +548,32 @@ fn render_quarantine(f: &mut Frame, area: Rect, state: &mut AppState) {
         "─".repeat(sections[1].width as usize),
         Style::default().fg(Theme::BORDER),
     );
-    f.render_widget(Paragraph::new(vec![Line::from(bar_spans), sep]), sections[1]);
+    f.render_widget(
+        Paragraph::new(vec![Line::from(bar_spans), sep]),
+        sections[1],
+    );
+
+    if has_unavailable {
+        let n = state.quarantine_unavailable.len();
+        let notice = if is_zh() {
+            format!("⚠ 另有 {n} 项位于未挂载磁盘/暂不可读（还原元数据已保留，接回磁盘后可还原）")
+        } else {
+            format!(
+                "⚠ {n} more item(s) on unmounted/unreadable volumes (records kept; reconnect to restore)"
+            )
+        };
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                truncate_width(&notice, sections[2].width as usize),
+                Style::default().fg(Theme::AMBER),
+            )),
+            sections[2],
+        );
+    }
 
     let now = Utc::now();
-    let name_w = (sections[2].width as usize).saturating_sub(22).max(12);
+    let list_area = sections[3];
+    let name_w = (list_area.width as usize).saturating_sub(22).max(12);
     let items: Vec<ListItem> = state
         .quarantine_items
         .iter()
@@ -560,7 +616,7 @@ fn render_quarantine(f: &mut Frame, area: Rect, state: &mut AppState) {
         })
         .collect();
 
-    state.hits.list_rect = Some(sections[2]);
+    state.hits.list_rect = Some(list_area);
 
     let mut list_state = ListState::default();
     list_state.select(Some(state.quarantine_cursor));
@@ -569,7 +625,7 @@ fn render_quarantine(f: &mut Frame, area: Rect, state: &mut AppState) {
         .highlight_style(Theme::row_selected())
         .highlight_symbol("▌ ");
 
-    f.render_stateful_widget(list, sections[2], &mut list_state);
+    f.render_stateful_widget(list, list_area, &mut list_state);
     state.hits.list_offset = list_state.offset();
 
     if let Some(sel) = state.quarantine_items.get(state.quarantine_cursor) {
@@ -601,7 +657,7 @@ fn render_quarantine(f: &mut Frame, area: Rect, state: &mut AppState) {
         ];
         f.render_widget(
             Paragraph::new(detail).style(Style::default().bg(Theme::BG_TABLE_HEAD)),
-            sections[3],
+            sections[4],
         );
     }
 }

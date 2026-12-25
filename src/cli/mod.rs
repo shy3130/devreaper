@@ -25,8 +25,10 @@ use crate::session::{HookFormat, SessionStore, handle_hook_json_with_format};
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
+mod doctor;
+
 use std::fs;
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -84,6 +86,8 @@ pub enum Commands {
     Mcp,
     /// Open the local Web Console, reusing the running instance if available
     Ui(UiArgs),
+    /// Diagnose configuration, lsof, quarantine, guard and hook health
+    Doctor(doctor::DoctorArgs),
 }
 
 #[derive(Debug, Args)]
@@ -94,6 +98,9 @@ pub struct UiArgs {
     /// Print the console URL without opening the browser, including on reuse
     #[arg(long)]
     pub no_open: bool,
+    /// Start a private console instance without reusing the running one (for the macOS menu bar app)
+    #[arg(long)]
+    pub dedicated: bool,
 }
 
 #[derive(Debug, Args)]
@@ -185,8 +192,8 @@ pub struct CleanArgs {
     /// Delete permanently immediately (skipping Quarantine & Trash)
     #[arg(long)]
     pub permanent: bool,
-    /// Auto-export requirements backup before cleaning manifest-less Python envs
-    #[arg(long, default_value_t = true)]
+    /// Auto-export requirements backup before cleaning manifest-less Python envs (pass `--backup-deps false` to disable)
+    #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     pub backup_deps: bool,
     /// Execute cleanup (Dry-Run preview only when omitted)
     #[arg(long)]
@@ -330,6 +337,9 @@ pub enum RestoreSubcommand {
         /// Restore all items currently held in quarantine
         #[arg(long)]
         all: bool,
+        /// Rename to a `.restored` suffix instead of skipping when original path exists
+        #[arg(long)]
+        rename_on_conflict: bool,
     },
     /// Permanently purge a specific ID, expired items, or --all quarantined items immediately
     Purge {
@@ -337,6 +347,9 @@ pub enum RestoreSubcommand {
         id: Option<String>,
         #[arg(long)]
         all: bool,
+        /// Confirm purging --all without an interactive prompt (required for non-interactive stdin)
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -551,7 +564,7 @@ pub fn run_command(cmd: Commands) -> Result<i32, String> {
     match cmd {
         Commands::Check(args) => cmd_check(args),
         Commands::Scan(args) => cmd_scan(args).map(|()| 0),
-        Commands::Clean(args) => cmd_clean(args).map(|()| 0),
+        Commands::Clean(args) => cmd_clean(args),
         Commands::Cache(args) => cmd_cache(args).map(|()| 0),
         Commands::Restore(args) => cmd_restore(args).map(|()| 0),
         Commands::Archive(args) => cmd_archive(args).map(|()| 0),
@@ -565,7 +578,8 @@ pub fn run_command(cmd: Commands) -> Result<i32, String> {
         Commands::Hook(args) => cmd_hook(args).map(|()| 0),
         Commands::Session(args) => cmd_session(args).map(|()| 0),
         Commands::Mcp => run_stdio_server().map(|()| 0),
-        Commands::Ui(args) => run_web_ui(args.port, args.no_open).map(|()| 0),
+        Commands::Ui(args) => run_web_ui(args.port, args.no_open, args.dedicated).map(|()| 0),
+        Commands::Doctor(args) => doctor::cmd_doctor(args),
     }
 }
 
@@ -1078,7 +1092,7 @@ fn cmd_scan(args: ScanArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_clean(args: CleanArgs) -> Result<(), String> {
+fn cmd_clean(args: CleanArgs) -> Result<i32, String> {
     let mut cfg = Config::load();
     if let Some(k) = args.keep_latest {
         cfg.tmp.keep_latest_per_group = k;
@@ -1178,7 +1192,7 @@ fn cmd_clean(args: CleanArgs) -> Result<(), String> {
         if args.json {
             let out = serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?;
             println!("{out}");
-            return Ok(());
+            return Ok(0);
         }
         println!(
             "{}",
@@ -1218,17 +1232,21 @@ fn cmd_clean(args: CleanArgs) -> Result<(), String> {
             if is_zh() {
                 println!("  ... 其余 {} 项已省略", plan.items.len() - 40);
             } else {
-                println!("  ... {} more items omitted", plan.items.len() - 40);
+                println!(
+                    "  ... {} more items omitted",
+                    plan.items.len() - 40
+                );
             }
         }
-        return Ok(());
+        return Ok(0);
     }
 
     let outcome = execute_plan(&plan, AuditAction::ManualClean, &cfg, 60);
+    let failed = outcome.failed;
     if args.json {
         let out = serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?;
         println!("{out}");
-        return Ok(());
+        return Ok(if failed > 0 { 1 } else { 0 });
     }
 
     if is_zh() {
@@ -1260,7 +1278,7 @@ fn cmd_clean(args: CleanArgs) -> Result<(), String> {
     for err in &outcome.errors {
         eprintln!("  {} {err}", tr("[错误]", "[error]"));
     }
-    Ok(())
+    Ok(if failed > 0 { 1 } else { 0 })
 }
 
 fn cmd_restore(args: RestoreArgs) -> Result<(), String> {
@@ -1276,11 +1294,25 @@ fn cmd_restore(args: RestoreArgs) -> Result<(), String> {
                 );
                 return Ok(());
             }
+            let unavailable = store.list_unavailable();
+            let unavailable_note = || {
+                if unavailable.is_empty() {
+                    return;
+                }
+                println!(
+                    "{}",
+                    tr(
+                        &format!("另有 {} 项因外接盘未挂载/离线暂不可见（记录已保留，接回磁盘可还原）", unavailable.len()),
+                        &format!("{} more item(s) are hidden because a volume is offline/unmounted (records kept, restore once reconnected)", unavailable.len()),
+                    )
+                );
+            };
             if items.is_empty() {
                 println!(
                     "{}",
                     tr("延迟隔离仓当前为空。", "Quarantine vault is currently empty.")
                 );
+                unavailable_note();
                 return Ok(());
             }
             let total: u64 = items.iter().map(|i| i.size_bytes).sum();
@@ -1314,9 +1346,14 @@ fn cmd_restore(args: RestoreArgs) -> Result<(), String> {
                     shorten_home(&item.original_path)
                 );
             }
+            unavailable_note();
             Ok(())
         }
-        RestoreSubcommand::Apply { id, all } => {
+        RestoreSubcommand::Apply {
+            id,
+            all,
+            rename_on_conflict,
+        } => {
             if all && id.is_some() {
                 return Err(tr(
                     "--all 与指定单条 ID 不能同时使用",
@@ -1325,24 +1362,36 @@ fn cmd_restore(args: RestoreArgs) -> Result<(), String> {
                 .to_string());
             }
             if all {
-                let summary = store.restore_all(true);
-                if is_zh() {
-                    println!(
-                        "隔离仓全部还原完成：成功 {} 项 ({})，跳过/错误 {} 项。",
-                        summary.restored_count,
-                        format_bytes(summary.restored_bytes),
-                        summary.errors.len()
-                    );
+                if rename_on_conflict {
+                    let ids: Vec<String> =
+                        store.list_items().into_iter().map(|i| i.id).collect();
+                    let mut restored_count = 0usize;
+                    let mut restored_bytes = 0u64;
+                    let mut errors = Vec::new();
+                    for item_id in ids {
+                        match store.restore_item_with_options(
+                            &item_id,
+                            true,
+                            None,
+                            rename_on_conflict,
+                        ) {
+                            Ok(it) => {
+                                restored_count += 1;
+                                restored_bytes += it.size_bytes;
+                            }
+                            Err(e) => errors.push(e),
+                        }
+                    }
+                    let summary = crate::cleaner::quarantine::RestoreSummary {
+                        restored_count,
+                        restored_bytes,
+                        errors,
+                        ..Default::default()
+                    };
+                    print_restore_summary(&summary);
                 } else {
-                    println!(
-                        "Restored all from quarantine: {} item(s) ({}), {} skipped/error(s).",
-                        summary.restored_count,
-                        format_bytes(summary.restored_bytes),
-                        summary.errors.len()
-                    );
-                }
-                for e in summary.errors {
-                    eprintln!("  [error] {e}");
+                    let summary = store.restore_all(true);
+                    print_restore_summary(&summary);
                 }
                 return Ok(());
             }
@@ -1354,7 +1403,12 @@ fn cmd_restore(args: RestoreArgs) -> Result<(), String> {
                 .to_string());
             };
             let target_id = store.resolve_item(&prefix)?.id;
-            let restored = store.restore_item(&target_id, true)?;
+            let restored = store.restore_item_with_options(
+                &target_id,
+                true,
+                None,
+                rename_on_conflict,
+            )?;
             if is_zh() {
                 println!(
                     "已原路还原: {} ({})",
@@ -1370,13 +1424,35 @@ fn cmd_restore(args: RestoreArgs) -> Result<(), String> {
             }
             Ok(())
         }
-        RestoreSubcommand::Purge { id, all } => {
+        RestoreSubcommand::Purge { id, all, yes } => {
             if all && id.is_some() {
                 return Err(tr(
                     "--all 与指定单条 ID 不能同时使用",
                     "--all cannot be combined with a specific item ID",
                 )
                 .to_string());
+            }
+            if all && !yes {
+                if !std::io::stdin().is_terminal() {
+                    return Err(tr(
+                        "非交互环境下执行 restore purge --all 必须显式加上 --yes",
+                        "restore purge --all requires --yes when stdin is not a terminal",
+                    )
+                    .to_string());
+                }
+                eprint!(
+                    "{}",
+                    tr(
+                        "确认永久清除全部隔离项？输入 y 继续: ",
+                        "Permanently purge ALL quarantined items? Type y to continue: "
+                    )
+                );
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                let _ = std::io::stdin().read_line(&mut answer);
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    return Err(tr("已取消清除", "Purge cancelled").to_string());
+                }
             }
             if let Some(prefix) = id {
                 let target_id = store.resolve_item(&prefix)?.id;
@@ -2302,9 +2378,37 @@ fn cmd_env(args: EnvArgs) -> Result<(), String> {
     }
 }
 
+fn print_restore_summary(summary: &crate::cleaner::quarantine::RestoreSummary) {
+    if is_zh() {
+        println!(
+            "隔离仓全部还原完成：成功 {} 项 ({})，跳过/错误 {} 项。",
+            summary.restored_count,
+            format_bytes(summary.restored_bytes),
+            summary.errors.len()
+        );
+    } else {
+        println!(
+            "Restored all from quarantine: {} item(s) ({}), {} skipped/error(s).",
+            summary.restored_count,
+            format_bytes(summary.restored_bytes),
+            summary.errors.len()
+        );
+    }
+    for e in &summary.errors {
+        eprintln!("  [error] {e}");
+    }
+}
+
 fn cmd_hook(args: HookArgs) -> Result<(), String> {
-    let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut raw = String::new();
+        let _ = std::io::stdin().read_to_string(&mut raw);
+        let _ = tx.send(raw);
+    });
+    let raw = rx
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .unwrap_or_default();
     let cfg = Config::load();
     let store = SessionStore::default_store();
     let fmt = match args.format {
@@ -2335,8 +2439,9 @@ fn cmd_session(args: SessionArgs) -> Result<(), String> {
             if let Some(ws) = workspace.as_deref() {
                 sessions.retain(|s| s.matches_workspace(ws));
             }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             for s in &mut sessions {
-                s.refresh_live_sizes(None);
+                s.refresh_live_sizes(Some(deadline));
             }
             if json {
                 println!(
@@ -2410,7 +2515,9 @@ fn cmd_session(args: SessionArgs) -> Result<(), String> {
                 }
                 return Err(tr("未找到匹配的会话记录", "No matching session found").to_string());
             };
-            session.refresh_live_sizes(None);
+            session.refresh_live_sizes(Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+            ));
             if json {
                 println!(
                     "{}",

@@ -179,3 +179,34 @@ fn reuse_opens_the_running_console_and_shutdown_removes_credentials() {
             .exists()
     );
 }
+
+#[test]
+fn dedicated_ui_starts_alongside_shared_console_without_reusing() {
+    use std::io::BufRead;
+    let home = TempDir::new().unwrap();
+    let owner = launch(home.path(), &["--no-open"]);
+    let shared_state = endpoint(home.path(), owner.0.id());
+    let shared_url = url(&shared_state);
+    let mut dedicated = launch(home.path(), &["--no-open", "--dedicated"]);
+    let stdout = dedicated.0.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Some(u) = line
+                .split_whitespace()
+                .find(|tok| tok.starts_with("http://127.0.0.1:") && tok.contains("token="))
+            {
+                let _ = tx.send(u.to_string());
+                break;
+            }
+        }
+    });
+    let dedicated_url = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("dedicated console printed URL");
+    assert_ne!(dedicated_url, shared_url);
+    assert!(dedicated.0.try_wait().unwrap().is_none());
+    drop(dedicated);
+    assert_eq!(endpoint(home.path(), owner.0.id()), shared_state);
+}

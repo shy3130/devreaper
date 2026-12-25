@@ -96,9 +96,9 @@ fn dialog(kind: Pick, prompt: &str) -> std::io::Result<Output> {
     } else {
         "file"
     };
-    Command::new("/usr/bin/osascript")
-        .args(["-e", SCRIPT, mode, prompt])
-        .output()
+    let mut cmd = Command::new("/usr/bin/osascript");
+    cmd.args(["-e", SCRIPT, mode, prompt]);
+    run_dialog(&mut cmd)
 }
 
 #[cfg(windows)]
@@ -121,14 +121,19 @@ fn dialog(kind: Pick, prompt: &str) -> std::io::Result<Output> {
         }
         $dialog.Dispose()
     "#;
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
         .env("DEVREAPER_PICK_TITLE", prompt)
         .env(
             "DEVREAPER_PICK_FOLDER",
             if kind == Pick::Folder { "1" } else { "0" },
-        )
-        .output()
+        );
+    run_dialog(&mut cmd)
+}
+
+fn run_dialog(cmd: &mut Command) -> std::io::Result<Output> {
+    crate::platform::exec::run_bounded(cmd, std::time::Duration::from_secs(120))
+        .ok_or_else(|| std::io::Error::other("file picker timed out or failed to start"))
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -138,16 +143,16 @@ fn dialog(kind: Pick, prompt: &str) -> std::io::Result<Output> {
     if kind == Pick::Folder {
         zenity.arg("--directory");
     }
-    match zenity.output() {
+    match run_dialog(&mut zenity) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mode = if kind == Pick::Folder {
                 "--getexistingdirectory"
             } else {
                 "--getopenfilename"
             };
-            Command::new("kdialog")
-                .args(["--title", prompt, mode])
-                .output()
+            let mut kdialog = Command::new("kdialog");
+            kdialog.args(["--title", prompt, mode]);
+            run_dialog(&mut kdialog)
         }
         output => output,
     }

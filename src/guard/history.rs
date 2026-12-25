@@ -64,7 +64,7 @@ impl ActivityLedger {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self)
-            && fs::write(&path, json).is_ok()
+            && crate::config::write_atomic(&path, json.as_bytes()).is_ok()
         {
             self.dirty = false;
             self.last_flush = Some(Instant::now());

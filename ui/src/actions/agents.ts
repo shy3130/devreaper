@@ -8,6 +8,7 @@ import { render } from '../views/workspace.ts';
 let copyTimer: number | null = null;
 
 export async function runSetupAgent(target: string, action: 'install' | 'uninstall' = 'install') {
+  if (ui.busyKey) return;
   ui.busyKey = `setup:${target}`;
   render();
   try {
@@ -45,6 +46,7 @@ export async function runSetupAgent(target: string, action: 'install' | 'uninsta
 }
 
 export async function runInstallAgentSkill(target: string) {
+  if (ui.busyKey) return;
   ui.busyKey = `skill:${target}`;
   render();
   try {

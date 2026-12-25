@@ -57,7 +57,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     ui.checkedPaths.clear();
     if (ui.pendingAction?.kind === 'batch-quarantine') ui.pendingAction = null;
     render();
-  } else if (action === 'ask-batch-q' && actionEl.dataset.target) {
+  } else if (action === 'ask-batch-q' && actionEl.dataset.target && !ui.busyKey) {
     const target = actionEl.dataset.target as 'tmp' | 'envs';
     const source =
       target === 'tmp'
@@ -74,7 +74,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     }
   } else if (action === 'confirm-batch-q' && ui.pendingAction?.kind === 'batch-quarantine') {
     void runBatchQuarantine(ui.pendingAction.target, ui.pendingAction.paths);
-  } else if (action === 'ask-q-tmp' && actionEl.dataset.path) {
+  } else if (action === 'ask-q-tmp' && actionEl.dataset.path && !ui.busyKey) {
     if (actionEl.dataset.rowKey) ui.selectedKey = actionEl.dataset.rowKey;
     ui.pendingAction = {
       kind: 'quarantine-tmp',
@@ -85,7 +85,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     render();
   } else if (action === 'confirm-q-tmp' && actionEl.dataset.path) {
     void runQuarantineTemp(actionEl.dataset.path);
-  } else if (action === 'ask-purge-tmp' && actionEl.dataset.path) {
+  } else if (action === 'ask-purge-tmp' && actionEl.dataset.path && !ui.busyKey) {
     if (actionEl.dataset.rowKey) ui.selectedKey = actionEl.dataset.rowKey;
     ui.pendingAction = {
       kind: 'purge-tmp',
@@ -106,7 +106,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     render();
   } else if (action === 'confirm-purge-tmp' && actionEl.dataset.path) {
     void runPurgeTemp(actionEl.dataset.path);
-  } else if (action === 'ask-q-env' && actionEl.dataset.path) {
+  } else if (action === 'ask-q-env' && actionEl.dataset.path && !ui.busyKey) {
     if (actionEl.dataset.rowKey) ui.selectedKey = actionEl.dataset.rowKey;
     ui.pendingAction = {
       kind: 'quarantine-env',
@@ -117,7 +117,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     render();
   } else if (action === 'confirm-q-env' && actionEl.dataset.path) {
     void runQuarantineEnv(actionEl.dataset.path);
-  } else if (action === 'ask-purge-env' && actionEl.dataset.path) {
+  } else if (action === 'ask-purge-env' && actionEl.dataset.path && !ui.busyKey) {
     if (actionEl.dataset.rowKey) ui.selectedKey = actionEl.dataset.rowKey;
     ui.pendingAction = {
       kind: 'purge-env',
@@ -138,7 +138,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     render();
   } else if (action === 'confirm-purge-env' && actionEl.dataset.path) {
     void runPurgeEnv(actionEl.dataset.path);
-  } else if (action === 'ask-clean-cache' && actionEl.dataset.id) {
+  } else if (action === 'ask-clean-cache' && actionEl.dataset.id && !ui.busyKey) {
     if (actionEl.dataset.rowKey) ui.selectedKey = actionEl.dataset.rowKey;
     ui.pendingAction = {
       kind: 'clean-cache',
@@ -150,8 +150,10 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     render();
   } else if (action === 'confirm-clean-cache' && actionEl.dataset.id) {
     void runCleanCache(actionEl.dataset.id);
-  } else if (action === 'restore' && actionEl.dataset.id) {
+  } else if (action === 'restore' && actionEl.dataset.id && !ui.busyKey) {
     void runRestore(actionEl.dataset.id);
+  } else if (action === 'restore-renamed' && actionEl.dataset.id && !ui.busyKey) {
+    void runRestore(actionEl.dataset.id, true);
   } else if (action === 'ask-restore-batch' && ui.live && ui.activeView === 'vault' && !ui.busyKey) {
     const plan = vaultRestorePlan(filteredVaultItems(ui.live), ui.live.disks ?? []);
     if (!plan.ready.length) {
@@ -173,7 +175,7 @@ export function onFileAction(actionEl: HTMLElement, ev: MouseEvent) {
     render();
   } else if (action === 'confirm-restore-batch' && ui.pendingAction?.kind === 'restore-batch') {
     void runRestore(ui.pendingAction);
-  } else if (action === 'ask-purge-q' && actionEl.dataset.id) {
+  } else if (action === 'ask-purge-q' && actionEl.dataset.id && !ui.busyKey) {
     if (actionEl.dataset.rowKey) ui.selectedKey = actionEl.dataset.rowKey;
     ui.pendingAction = {
       kind: 'purge-q',

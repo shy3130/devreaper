@@ -134,23 +134,36 @@ pub fn handle_hook_json_with_format(
     if native::is_grok(&val) && effective != HookFormat::Grok {
         return "{}".into();
     }
-    // Serialize just the ledger transactions across all agent formats.
-    // Commands run outside this lock. A hook must never block a tool on I/O failure.
-    let _lock = if config.session.enabled {
-        let lock = std::fs::create_dir_all(store.root()).and_then(|_| {
-            let file = std::fs::OpenOptions::new().create(true).truncate(false)
-                .write(true).open(store.root().join(".events.lock"))?;
-            file.lock()?;
-            Ok(file)
-        });
-        match lock {
-            Ok(file) => Some(file),
-            Err(_) => return if matches!(effective, HookFormat::Antigravity)
-                && val["hookEventName"] == "PreToolUse" {
-                PRE_TOOL_ALLOW_JSON.into()
-            } else { "{}".into() },
+    // Serialize ledger transactions across all agent formats. Some paths write
+    // notice_state even when session.enabled is false, so always lock, but never
+    // block a tool for more than 150ms on lock contention.
+    let lock_result = std::fs::create_dir_all(store.root()).and_then(|_| {
+        let file = std::fs::OpenOptions::new().create(true).truncate(false)
+            .write(true).open(store.root().join(".events.lock"))?;
+        let deadline = Instant::now() + Duration::from_millis(150);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::WouldBlock,
+                            "hook lock busy",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
         }
-    } else { None };
+    });
+    let _lock = match lock_result {
+        Ok(file) => Some(file),
+        Err(_) => return if matches!(effective, HookFormat::Antigravity)
+            && val["hookEventName"] == "PreToolUse" {
+            PRE_TOOL_ALLOW_JSON.into()
+        } else { "{}".into() },
+    };
     match effective {
         HookFormat::Antigravity | HookFormat::Auto => {
             let Ok(mut input) = serde_json::from_value::<HookInput>(val) else {
@@ -623,8 +636,21 @@ fn handle_session_start(input: &HookInput, config: &Config, store: &SessionStore
     let now = Utc::now();
     let deadline = Instant::now() + Duration::from_millis(50);
 
-    // 顺手清理过期会话账本
-    let _ = store.prune_older_than(config.session.retention_days, now);
+    // 顺手清理过期会话账本（按节流标记最多每小时一次，排除当前会话）
+    let prune_stamp = store.root().join(".last_prune");
+    let prune_due = std::fs::metadata(&prune_stamp)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .is_none_or(|elapsed| elapsed >= Duration::from_secs(3600));
+    if prune_due {
+        let _ = store.prune_older_than_excluding(
+            config.session.retention_days,
+            now,
+            &input.conversation_id,
+        );
+        let _ = std::fs::write(&prune_stamp, b"");
+    }
 
     let mut ledger = load_or_create_ledger(input, store);
     let (ws_list, cwd) = effective_workspaces(input);
@@ -645,7 +671,11 @@ fn handle_session_start(input: &HookInput, config: &Config, store: &SessionStore
     let mut inherited_temps: Vec<(PathBuf, String, u64)> = Vec::new();
     let mut seen_temp = HashSet::new();
     if let Some(primary_ws) = scan_roots.first() {
-        for prev in store.list_all().into_iter().take(12) {
+        for prev in store
+            .list_recent(50, Duration::from_millis(10))
+            .into_iter()
+            .take(12)
+        {
             if prev.conversation_id == ledger.conversation_id || !prev.matches_workspace(primary_ws)
             {
                 continue;

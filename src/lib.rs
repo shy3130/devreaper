@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 pub mod agent_setup;
 pub mod analyzer;
 pub mod cleaner;

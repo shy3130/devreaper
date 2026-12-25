@@ -1,16 +1,16 @@
 use crate::platform::normalize_for_match;
 use std::collections::{HashMap, HashSet};
-#[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::process::Command;
+use std::time::Duration;
 
 /// 一次性批量读取当前用户进程已打开的文件路径映射，避免对几百个目录重复起进程
 #[derive(Debug, Default, Clone)]
 pub struct OpenFileSnapshot {
     /// 归一化路径 -> 打开它的 PID 集合
     open_paths: Vec<(PathBuf, u32)>,
+    /// 句柄检测失败或超时（此时 open_paths 不可信，调用方必须保守跳过清理）
+    pub degraded: bool,
 }
 
 impl OpenFileSnapshot {
@@ -20,13 +20,26 @@ impl OpenFileSnapshot {
             let uid = unsafe { libc::geteuid() };
             let self_pid = std::process::id();
 
-            let output = Command::new("lsof")
-                .args(["-u", &uid.to_string(), "-n", "-P", "-F", "pn"])
-                .output();
-
-            let Ok(out) = output else {
-                return Self::default();
+            let lsof_bin = if Path::new("/usr/sbin/lsof").exists() {
+                "/usr/sbin/lsof"
+            } else {
+                "lsof"
             };
+            let mut cmd = std::process::Command::new(lsof_bin);
+            cmd.args(["-u", &uid.to_string(), "-n", "-P", "-F", "pn"]);
+            let Some(out) = crate::platform::exec::run_bounded(&mut cmd, Duration::from_secs(5))
+            else {
+                return Self {
+                    open_paths: Vec::new(),
+                    degraded: true,
+                };
+            };
+            if !out.status.success() && out.stdout.is_empty() {
+                return Self {
+                    open_paths: Vec::new(),
+                    degraded: true,
+                };
+            }
 
             let text = String::from_utf8_lossy(&out.stdout);
             let mut current_pid: u32 = 0;
@@ -45,13 +58,24 @@ impl OpenFileSnapshot {
                 }
             }
 
-            Self { open_paths }
+            Self {
+                open_paths,
+                degraded: false,
+            }
         }
         #[cfg(not(unix))]
         {
             // Windows 由操作系统在文件重命名/删除阶段原生强制校验句柄锁，且 ProcessSnapshot 已覆核运行中进程
             Self::default()
         }
+    }
+
+    /// 是否有进程打开了 dir 内部（含 dir 自身）的文件
+    pub fn has_open_under(&self, dir: &Path) -> bool {
+        let norm = normalize_for_match(dir);
+        self.open_paths
+            .iter()
+            .any(|(p, _)| crate::platform::path_is_inside(p, &norm))
     }
 
     /// 批量检查每个目标目录是否被任何进程打开文件
@@ -104,6 +128,7 @@ mod tests {
                 (normalize_for_match(&file), 5),
                 (normalize_for_match(&PathBuf::from("/tmp/worker/log")), 8),
             ],
+            degraded: false,
         };
         let targets = [
             PathBuf::from("/tmp/work"),
@@ -119,5 +144,9 @@ mod tests {
         assert!(!hits.contains_key(&targets[3]));
         #[cfg(target_os = "macos")]
         assert_eq!(hits[&targets[4]], [5, 12]);
+
+        assert!(snapshot.has_open_under(Path::new("/tmp/work")));
+        assert!(!snapshot.has_open_under(Path::new("/tmp/wor")));
+        assert!(!OpenFileSnapshot::default().degraded);
     }
 }

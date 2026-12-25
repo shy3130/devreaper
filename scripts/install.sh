@@ -83,6 +83,9 @@ done
 
 if [ "$UNINSTALL" -eq 1 ]; then
   TARGET_BIN="${INSTALL_DIR}/devreaper"
+  if [ -x "$TARGET_BIN" ]; then
+    "$TARGET_BIN" guard uninstall >/dev/null 2>&1 || true
+  fi
   if [ -e "$TARGET_BIN" ] || [ -L "$TARGET_BIN" ]; then
     rm -f "$TARGET_BIN"
     say "Removed ${TARGET_BIN}"
@@ -90,7 +93,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     say "devreaper binary not found at ${TARGET_BIN}"
   fi
   say "Config (~/.config/devreaper) and data (~/.local/share/devreaper) were kept."
-  say "If you enabled the guard or agent hooks, run 'devreaper guard uninstall' and 'devreaper setup --uninstall' before removing."
+  say "If agent hooks were configured, run 'devreaper setup --uninstall' before removing."
   exit 0
 fi
 
@@ -257,6 +260,36 @@ else
   say ""
   say "Installed devreaper ${VERSION} to ${INSTALL_DIR}/devreaper"
   printf 'devreaper install warning: binary verification failed (%s)\n' "$INSTALLED_VER" >&2
+fi
+
+INSTALLED_BIN="${INSTALL_DIR}/devreaper"
+GUARD_PRESENT=0
+if [ -f "$HOME/.config/systemd/user/devreaper-guard.service" ]; then
+  GUARD_PRESENT=1
+fi
+for plist in "$HOME"/Library/LaunchAgents/*devreaper*.plist; do
+  if [ -f "$plist" ]; then
+    GUARD_PRESENT=1
+  fi
+done
+if [ "$GUARD_PRESENT" -eq 1 ] && [ -x "$INSTALLED_BIN" ]; then
+  say "Refreshing background guard service with the updated binary..."
+  if "$INSTALLED_BIN" guard install >/dev/null 2>&1; then
+    say "Guard service updated."
+  else
+    say "devreaper install warning: guard refresh failed; run '${INSTALLED_BIN} guard install' manually." >&2
+  fi
+fi
+
+HOOK_HINT=0
+if [ -f "$HOME/.codex/hooks.json" ] && grep -q "devreaper" "$HOME/.codex/hooks.json" 2>/dev/null; then
+  HOOK_HINT=1
+fi
+if [ -f "$HOME/.claude/settings.json" ] && grep -q "devreaper" "$HOME/.claude/settings.json" 2>/dev/null; then
+  HOOK_HINT=1
+fi
+if [ "$HOOK_HINT" -eq 1 ]; then
+  say "Tip: AI agent hooks referencing devreaper were found. If hooks point to an old binary path, run: devreaper setup --hooks"
 fi
 
 case ":${PATH:-}:" in

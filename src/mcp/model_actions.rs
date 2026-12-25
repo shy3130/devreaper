@@ -1,6 +1,6 @@
 use super::{McpServer, app_err};
 use crate::cleaner::{
-    ArchiveCreateOptions, execute_plan, plan_from_archived_sources, plan_from_envs,
+    ArchiveCreateOptions, plan_from_archived_sources, plan_from_envs,
     plan_from_tmp_entries,
 };
 use crate::config::{Config, expand_tilde, shorten_home};
@@ -9,16 +9,37 @@ use crate::scanner::dev_cache::{resolve_cache, scan_dev_caches_cached};
 use crate::scanner::{ScanOptions, run_full_scan_cached};
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 impl McpServer {
     fn stash_preview_plan(&mut self, mut plan: CleanPlan) -> String {
         plan.mode = CleanMode::Quarantine;
         self.plan_seq = self.plan_seq.wrapping_add(1);
-        let token = format!("qplan-{}", self.plan_seq);
-        if self.pending_plans.len() >= 16 {
-            self.pending_plans.clear();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let stack_mark = 0u8;
+        let mix = |salt: u64| -> u64 {
+            let mut h = DefaultHasher::new();
+            nanos.hash(&mut h);
+            std::process::id().hash(&mut h);
+            self.plan_seq.hash(&mut h);
+            (&stack_mark as *const u8 as usize).hash(&mut h);
+            salt.hash(&mut h);
+            h.finish()
+        };
+        let token = format!("{:016x}{:016x}", mix(0xa5a5_5a5a), mix(0x5a5a_a5a5));
+        while self.pending_plans.len() >= 16 {
+            let Some(oldest) = self.plan_order.pop_front() else {
+                self.pending_plans.clear();
+                break;
+            };
+            self.pending_plans.remove(&oldest);
         }
+        self.plan_order.push_back(token.clone());
         self.pending_plans.insert(token.clone(), plan);
         token
     }
@@ -192,22 +213,43 @@ impl McpServer {
         // 安全硬约束：模型通过 MCP 只能移入可撤回隔离仓，绝不允许永久删除
         plan.mode = CleanMode::Quarantine;
         let cfg = Config::load();
-        let outcome = execute_plan(&plan, AuditAction::ManualClean, &cfg, 0);
+        let outcome = crate::cleaner::executor::execute_on_volume_in_store(
+            &plan,
+            AuditAction::ManualClean,
+            &cfg,
+            60,
+            true,
+            None,
+            Some(self.quarantine_store.clone()),
+            false,
+        );
         let rh = cfg.quarantine.retention_hours;
-        let text = format!(
+        let skip_reasons: Vec<String> = outcome
+            .skipped_details
+            .iter()
+            .map(|s| format!("{}: {}", s.path.display(), s.reason))
+            .collect();
+        let mut text = format!(
             "Quarantined {} item(s) ({}) into {rh}h reversible Quarantine (skipped: {}, failed: {}). Undo anytime via `quarantine_vault(action=\"restore\")`.",
             outcome.succeeded,
             format_bytes(outcome.quarantined_bytes),
             outcome.skipped_runtime,
             outcome.failed
         );
+        if outcome.succeeded == 0 && !skip_reasons.is_empty() {
+            text.push_str(&format!(
+                " None cleaned; skipped/not moved: {}. Retry after recently written files settle.",
+                skip_reasons.join("; ")
+            ));
+        }
         json!({
             "content": [{ "type": "text", "text": text }],
             "structuredContent": {
-                "ok": outcome.failed == 0,
+                "ok": outcome.failed == 0 && outcome.succeeded > 0,
                 "succeeded": outcome.succeeded,
                 "failed": outcome.failed,
                 "skipped_runtime": outcome.skipped_runtime,
+                "skipped_details": outcome.skipped_details.iter().map(|s| json!({"path": s.path.display().to_string(), "reason": s.reason})).collect::<Vec<_>>(),
                 "quarantined_bytes": outcome.quarantined_bytes,
                 "errors": outcome.errors
             }

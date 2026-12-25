@@ -29,13 +29,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
-        Tab::Overview,
-        Tab::Envs,
-        Tab::Temp,
-        Tab::Caches,
-        Tab::Guard,
-    ];
+    pub const ALL: [Tab; 5] = [Tab::Overview, Tab::Envs, Tab::Temp, Tab::Caches, Tab::Guard];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -330,6 +324,7 @@ pub struct AppState {
     pub guard_checking: bool,
     pub last_guard_check: Option<(DateTime<Utc>, GuardCycleReport)>,
     pub quarantine_items: Vec<QuarantineItem>,
+    pub quarantine_unavailable: Vec<QuarantineItem>,
     quarantine_by_device: HashMap<u64, Vec<QuarantineItem>>,
     pub quarantine_cursor: usize,
     pub audit_logs: Vec<AuditRecord>,
@@ -393,6 +388,7 @@ impl AppState {
             guard_checking: false,
             last_guard_check: None,
             quarantine_items: Vec::new(),
+            quarantine_unavailable: Vec::new(),
             quarantine_by_device: HashMap::new(),
             quarantine_cursor: 0,
             audit_logs: read_recent_audit(30),
@@ -479,8 +475,10 @@ impl AppState {
     }
 
     fn refresh_quarantine(&mut self) {
+        let store = QuarantineStore::default_store();
+        self.quarantine_unavailable = store.list_unavailable();
         self.quarantine_by_device.clear();
-        for item in QuarantineStore::default_store().list_items() {
+        for item in store.list_items() {
             self.quarantine_by_device
                 .entry(item.dev_id)
                 .or_default()
@@ -692,11 +690,35 @@ impl AppState {
         self.disk_delta_bytes = 0;
         self.bar_anim = 0.10;
         self.hits.clear();
-        if !matches!(
-            self.modal,
-            Some(ModalState::Help | ModalState::EditRules { .. })
-        ) {
+        let modal_devs_present = |ids: &[String]| {
+            self.quarantine_by_device.iter().any(|(dev, items)| {
+                self.live_disks.iter().any(|d| d.dev_id == *dev)
+                    && items.iter().any(|item| ids.contains(&item.id))
+            }) || ids.is_empty()
+        };
+        let keep_modal = match &self.modal {
+            None | Some(ModalState::Help | ModalState::EditRules { .. }) => true,
+            Some(ModalState::ConfirmClean { devices, .. }) => devices
+                .values()
+                .all(|dev| self.live_disks.iter().any(|d| d.dev_id == *dev)),
+            Some(ModalState::CacheClean { caches, .. }) => caches
+                .iter()
+                .all(|c| self.live_disks.iter().any(|d| d.dev_id == c.dev_id)),
+            Some(ModalState::ConfirmPurgeOne { id, .. }) => {
+                modal_devs_present(std::slice::from_ref(id))
+            }
+            Some(ModalState::ConfirmPurgeAll { ids, .. })
+            | Some(ModalState::ConfirmRestoreAll { ids, .. }) => modal_devs_present(ids),
+        };
+        if !keep_modal {
             self.modal = None;
+            self.set_toast(
+                tr(
+                    "相关磁盘已断开，已关闭失效的确认窗口",
+                    "Volume disconnected; closed stale confirmation dialog",
+                ),
+                true,
+            );
         }
     }
 

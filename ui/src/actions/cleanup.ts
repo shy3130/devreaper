@@ -4,7 +4,7 @@ import { showToast } from '../console/feedback.ts';
 import { currentLang, fmtBytes, retentionHours, tr } from '../console/format.ts';
 import { afterMutationRefresh, runHostScan } from '../console/refresh.ts';
 import {
-  filteredCaches, isHostView, pageScope, projectSuggestions, visibleSuggestions,
+  canRunSmartClean, filteredCaches, isHostView, pageScope, projectSuggestions, visibleSuggestions,
 } from '../console/selectors.ts';
 import { transport, ui } from '../console/store.ts';
 import { volumeArgs } from '../console/volume.ts';
@@ -12,6 +12,7 @@ import { usageTitle } from '../views/projects.ts';
 import { render } from '../views/workspace.ts';
 
 export async function runQuarantineTemp(path: string) {
+  if (ui.busyKey) return;
   ui.busyKey = `q:${path}`;
   ui.pendingAction = null;
   render();
@@ -39,6 +40,7 @@ export async function runQuarantineTemp(path: string) {
 }
 
 export async function runPurgeTemp(path: string) {
+  if (ui.busyKey) return;
   ui.busyKey = `pt:${path}`;
   ui.pendingAction = null;
   render();
@@ -65,6 +67,7 @@ export async function runPurgeTemp(path: string) {
 }
 
 export async function runQuarantineEnv(path: string) {
+  if (ui.busyKey) return;
   ui.busyKey = `qe:${path}`;
   ui.pendingAction = null;
   render();
@@ -93,6 +96,7 @@ export async function runQuarantineEnv(path: string) {
 }
 
 export async function runPurgeEnv(path: string) {
+  if (ui.busyKey) return;
   ui.busyKey = `pe:${path}`;
   ui.pendingAction = null;
   render();
@@ -133,6 +137,7 @@ async function quarantineSelection(target: 'tmp' | 'envs', paths: string[]) {
 }
 
 export async function runBatchQuarantine(target: 'tmp' | 'envs', paths: string[]) {
+  if (ui.busyKey) return;
   ui.busyKey = 'batch';
   ui.pendingAction = null;
   let okCount = 0;
@@ -172,6 +177,7 @@ export async function runBatchQuarantine(target: 'tmp' | 'envs', paths: string[]
 }
 
 export async function runCleanCache(id: string) {
+  if (ui.busyKey) return;
   ui.busyKey = `cache:${id}`;
   ui.pendingAction = null;
   render();
@@ -239,7 +245,7 @@ export function openSmartClean(scope: CleanupScope = pageScope(), projectKey?: s
 }
 
 export async function runSmartClean() {
-  if (!ui.smartClean || ui.smartClean.running || !ui.hostScan) return;
+  if (!canRunSmartClean() || !ui.smartClean) return;
   const cands = ui.smartClean.candidates;
   const tmpItems = cands.tmp.filter((t) => ui.smartClean!.selectedTmp.has(t.path));
   const envItems = cands.envs.filter((e) => ui.smartClean!.selectedEnvs.has(e.path));

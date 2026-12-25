@@ -436,8 +436,59 @@ impl SessionStore {
         sessions
     }
 
+    /// 轻量近期账本读取：只读取最近修改的至多 `max` 个账本文件，并受 `budget` 预算约束
+    pub fn list_recent(&self, max: usize, budget: std::time::Duration) -> Vec<SessionLedger> {
+        let start = Instant::now();
+        let Ok(rd) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(UNIX_EPOCH);
+            candidates.push((mtime, path));
+        }
+        candidates.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        candidates.truncate(max);
+
+        let mut sessions = Vec::new();
+        for (_, path) in candidates {
+            if Instant::now().duration_since(start) >= budget {
+                break;
+            }
+            if let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(parsed) = serde_json::from_str::<SessionLedger>(&raw)
+            {
+                sessions.push(parsed);
+            }
+        }
+        sessions.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+        sessions
+    }
+
     pub fn prune_older_than(&self, days: u64, now: DateTime<Utc>) -> usize {
+        self.prune_older_than_excluding(days, now, "")
+    }
+
+    pub fn prune_older_than_excluding(
+        &self,
+        days: u64,
+        now: DateTime<Utc>,
+        exclude_conversation_id: &str,
+    ) -> usize {
         let cutoff = now - Duration::days(days.max(1) as i64);
+        let cutoff_sys = if cutoff.timestamp() >= 0 {
+            UNIX_EPOCH + std::time::Duration::from_secs(cutoff.timestamp() as u64)
+        } else {
+            UNIX_EPOCH
+        };
         let Ok(rd) = fs::read_dir(&self.root) else {
             return 0;
         };
@@ -447,10 +498,25 @@ impl SessionStore {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
+            if !exclude_conversation_id.is_empty()
+                && path.file_stem().and_then(|s| s.to_str())
+                    == Some(sanitize_session_id(exclude_conversation_id).as_str())
+            {
+                continue;
+            }
+            // 先用文件 mtime 预筛，近期有写入的文件不读内容
+            let old_mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .is_some_and(|mtime| mtime < cutoff_sys);
+            if !old_mtime {
+                continue;
+            }
             let stale = fs::read_to_string(&path)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<SessionLedger>(&raw).ok())
-                .map(|l| l.updated_at < cutoff)
+                .map(|l| l.conversation_id != exclude_conversation_id && l.updated_at < cutoff)
                 .unwrap_or(false);
             if stale && fs::remove_file(&path).is_ok() {
                 removed += 1;

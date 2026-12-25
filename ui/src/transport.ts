@@ -88,15 +88,28 @@ class WebTransport implements DevReaperTransport {
     name: string,
     args: Record<string, unknown>,
   ): Promise<T | undefined> {
-    const resp = await fetch(`${this.apiBase}/tool`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-DevReaper-Token': this.token,
-      },
-      body: JSON.stringify({ name, arguments: args }),
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.apiBase}/tool`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-DevReaper-Token': this.token,
+        },
+        body: JSON.stringify({ name, arguments: args }),
+      });
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
+        throw new Error('请求超时，后台可能仍在执行，请稍后刷新核对');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     if (!resp.ok) {
       let msg = `HTTP ${resp.status}`;
       try {

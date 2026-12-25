@@ -61,7 +61,9 @@ export function acceptLive(next: LiveState, signature = stateSignature(next)) {
   ui.lastStateSig = signature;
   if (changed) {
     clearVolumeSelection();
-    ui.inventory = ui.previewInventory = null;
+    // Keep the last inventory visible while the fresh scan runs. Only drop a
+    // mismatched volume binding through selectedVolume/projectInventory below.
+    ui.previewInventory = null;
     showToast(tr('磁盘连接已变化，正在重新扫描。请重新确认清理范围。', 'Volumes changed. Rescanning. Review your selection again.'));
   }
   projectInventory();
@@ -177,12 +179,15 @@ async function performScan(forceToast: boolean, preferSnapshot: boolean) {
       }
     }
   } catch (err) {
+    // Keep ui.inventory (and its derived ui.hostScan) intact so the user keeps
+    // seeing the last known list while only the error toast surfaces.
     showToast(tr(`整机扫描失败: ${String(err)}`, `Host scan failed: ${String(err)}`), {
       isErr: true,
     });
   } finally {
     if (!queuedScan) ui.previewInventory = ui.overviewPreview = null;
     ui.hostScanning = Boolean(queuedScan);
+    projectInventory();
     render();
   }
 }

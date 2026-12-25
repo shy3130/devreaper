@@ -279,6 +279,7 @@ export function render() {
     ? `<div class="toast-float ${ui.toast.isErr ? 'err' : ''}" role="status">
         <span class="toast-text">${esc(ui.toast.text)}</span>
         ${ui.toast.undoId ? `<button class="btn btn-xs btn-ok" data-action="restore" data-id="${esc(ui.toast.undoId)}">${icons.undo(11)}${esc(tr('撤回', 'Undo'))}</button>` : ''}
+        ${ui.toast.conflictRestoreId ? `<button class="btn btn-xs btn-primary" data-action="restore-renamed" data-id="${esc(ui.toast.conflictRestoreId)}">${icons.undo(11)}${esc(tr('改名还原 .restored', 'Restore as .restored'))}</button>` : ''}
         <button class="icon-btn" data-action="dismiss-toast" title="${esc(tr('关闭', 'Close'))}">${icons.x(12)}</button>
       </div>`
     : '';

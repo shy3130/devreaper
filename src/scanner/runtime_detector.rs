@@ -765,7 +765,10 @@ fn read_pyvenv_home(env_path: &Path) -> Option<PathBuf> {
 }
 
 fn read_cmd_version(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(args).output().ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    let out =
+        crate::platform::exec::run_bounded(&mut cmd, std::time::Duration::from_millis(1500))?;
     if !out.status.success() {
         return None;
     }

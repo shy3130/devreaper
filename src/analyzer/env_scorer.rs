@@ -106,6 +106,18 @@ pub fn analyze_envs(
                         "No running project or build detected. The next build will regenerate these files.",
                     ).into()])
                 }
+            } else if reconstruct.has_manifest == false
+                && ((raw.kind == EnvKind::UvEnv && raw.name.starts_with("uv-tool:"))
+                    || (raw.kind == EnvKind::Pyenv && raw.project_dir.is_none()))
+            {
+                (
+                    EnvStatus::Active,
+                    vec![tr(
+                        "工具专用环境，无项目依赖清单，默认保留（仍可手动选择清理）",
+                        "Tool-dedicated environment without a project manifest; kept by default (can still be selected manually)",
+                    )
+                    .to_string()],
+                )
             } else {
                 classify_env(
                     &active_pids,

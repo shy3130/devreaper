@@ -36,8 +36,8 @@ use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -68,7 +68,9 @@ pub fn run_tui(config: Config) -> Result<(), String> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|e| format!("初始化终端失败: {e}"))?;
 
-    let res = run_event_loop(&mut terminal, config);
+    let term_flag = Arc::new(AtomicBool::new(false));
+    crate::platform::register_term_signal(Arc::clone(&term_flag));
+    let res = run_event_loop(&mut terminal, config, &term_flag);
 
     let _ = disable_raw_mode();
     let _ = execute!(
@@ -93,7 +95,8 @@ fn spawn_scan(state: &AppState, shared_caches: Arc<SharedCaches>) -> Receiver<Sc
             Some(&shared_caches),
             |stage| {
                 let _ = tx.send(ScanProgress::Stage(stage));
-            });
+            },
+        );
         let _ = tx.send(ScanProgress::Done(report, stats));
     });
     rx
@@ -216,8 +219,10 @@ fn spawn_cache_clean(
 fn run_event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     config: Config,
+    term_flag: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let mut state = AppState::new(config);
+    let color_support = theme::detect_color_support();
     let shared_caches = Arc::new(SharedCaches::default());
     let mut workers = AsyncWorkers {
         scan_rx: Some(spawn_scan(&state, shared_caches.clone())),
@@ -231,6 +236,10 @@ fn run_event_loop(
     };
 
     while !state.should_quit {
+        if term_flag.load(Ordering::Relaxed) {
+            state.should_quit = true;
+            break;
+        }
         poll_async_workers(&mut state, &mut workers);
 
         // 每 2 秒极轻实时刷新所有挂载卷水位（单次 statvfs，零目录 I/O）
@@ -261,7 +270,10 @@ fn run_event_loop(
         }
 
         terminal
-            .draw(|f| views::render_app(f, &mut state))
+            .draw(|f| {
+                views::render_app(f, &mut state);
+                theme::apply_color_fallback(f.buffer_mut(), color_support);
+            })
             .map_err(|e| format!("界面渲染失败: {e}"))?;
 
         if event::poll(Duration::from_millis(65)).map_err(|e| e.to_string())? {
@@ -275,6 +287,14 @@ fn run_event_loop(
                 _ => {}
             }
         }
+    }
+
+    // 给正在运行的后台清理/还原 worker 最多 2 秒收尾，避免退出时截断写入或删除。
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while (state.cleaning || state.purging || state.restoring || state.cache_cleaning)
+        && std::time::Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(50));
     }
 
     // 退出 TUI 时顺手终止尚未结束的包缓存清理子进程，避免残留孤儿进程（如等锁的 `uv cache prune`）
@@ -322,165 +342,216 @@ fn poll_async_workers(state: &mut AppState, workers: &mut AsyncWorkers) {
         }
         if finished {
             workers.scan_rx = None;
+        } else if matches!(rx.try_recv(), Err(TryRecvError::Disconnected)) {
+            state.scanning = false;
+            workers.scan_rx = None;
+            state.set_toast(
+                tr(
+                    "后台任务异常中断，请重试",
+                    "Background task interrupted; please retry",
+                ),
+                true,
+            );
         }
     }
 
-    if let Some(rx) = &workers.guard_rx
-        && let Ok(rep) = rx.try_recv()
-    {
-        state.guard_checking = false;
-        let handled = rep.freed_bytes + rep.quarantined_bytes;
-        let msg = if is_zh() {
-            format!(
-                "试跑完成(未真删): 临时盘 {} · 触发处理 {} 项 ({})",
-                format_bytes(rep.tmp_total_bytes),
-                rep.reaped_items,
-                format_bytes(handled)
-            )
-        } else {
-            format!(
-                "Dry-run done: temp {} · would handle {} items ({})",
-                format_bytes(rep.tmp_total_bytes),
-                rep.reaped_items,
-                format_bytes(handled)
-            )
-        };
-        state.last_guard_check = Some((Utc::now(), rep));
-        state.set_toast(msg, false);
-        state.refresh_guard_info();
-        workers.guard_rx = None;
+    fn worker_failed(state: &mut AppState) {
+        state.set_toast(
+            tr(
+                "后台任务异常中断，请重试",
+                "Background task interrupted; please retry",
+            ),
+            true,
+        );
     }
 
-    if let Some(rx) = &workers.clean_rx
-        && let Ok(outcome) = rx.try_recv()
-    {
-        state.cleaning = false;
-        let summary = if !outcome.quarantine_ids.is_empty() {
-            let notice = quarantine_notice(outcome.quarantine_ids.len(), outcome.quarantined_bytes);
-            if outcome.skipped_runtime + outcome.failed == 0 {
-                notice
+    match workers.guard_rx.as_ref().map(|rx| rx.try_recv()) {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.guard_checking = false;
+            workers.guard_rx = None;
+            worker_failed(state);
+        }
+        Some(Ok(rep)) => {
+            state.guard_checking = false;
+            let handled = rep.freed_bytes + rep.quarantined_bytes;
+            let msg = if is_zh() {
+                format!(
+                    "试跑完成(未真删): 临时盘 {} · 触发处理 {} 项 ({})",
+                    format_bytes(rep.tmp_total_bytes),
+                    rep.reaped_items,
+                    format_bytes(handled)
+                )
+            } else {
+                format!(
+                    "Dry-run done: temp {} · would handle {} items ({})",
+                    format_bytes(rep.tmp_total_bytes),
+                    rep.reaped_items,
+                    format_bytes(handled)
+                )
+            };
+            state.last_guard_check = Some((Utc::now(), rep));
+            state.set_toast(msg, false);
+            state.refresh_guard_info();
+            workers.guard_rx = None;
+        }
+    }
+
+    match workers.clean_rx.as_ref().map(|rx| rx.try_recv()) {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.cleaning = false;
+            workers.clean_rx = None;
+            worker_failed(state);
+        }
+        Some(Ok(outcome)) => {
+            state.cleaning = false;
+            let summary = if !outcome.quarantine_ids.is_empty() {
+                let notice =
+                    quarantine_notice(outcome.quarantine_ids.len(), outcome.quarantined_bytes);
+                if outcome.skipped_runtime + outcome.failed == 0 {
+                    notice
+                } else if is_zh() {
+                    format!(
+                        "跳过 {} 项，失败 {} 项 · {notice}",
+                        outcome.skipped_runtime, outcome.failed
+                    )
+                } else {
+                    format!(
+                        "{} skipped, {} failed · {notice}",
+                        outcome.skipped_runtime, outcome.failed
+                    )
+                }
             } else if is_zh() {
                 format!(
-                    "跳过 {} 项，失败 {} 项 · {notice}",
-                    outcome.skipped_runtime, outcome.failed
+                    "清理完成：成功 {} 项，释放 {}，二次验锁跳过 {} 项，失败 {} 项",
+                    outcome.succeeded,
+                    format_bytes(outcome.freed_bytes),
+                    outcome.skipped_runtime,
+                    outcome.failed
                 )
             } else {
                 format!(
-                    "{} skipped, {} failed · {notice}",
-                    outcome.skipped_runtime, outcome.failed
+                    "Cleaned {} items, freed {} ({} skipped, {} failed)",
+                    outcome.succeeded,
+                    format_bytes(outcome.freed_bytes),
+                    outcome.skipped_runtime,
+                    outcome.failed
                 )
-            }
-        } else if is_zh() {
-            format!(
-                "清理完成：成功 {} 项，释放 {}，二次验锁跳过 {} 项，失败 {} 项",
-                outcome.succeeded,
-                format_bytes(outcome.freed_bytes),
-                outcome.skipped_runtime,
-                outcome.failed
-            )
-        } else {
-            format!(
-                "Cleaned {} items, freed {} ({} skipped, {} failed)",
-                outcome.succeeded,
-                format_bytes(outcome.freed_bytes),
-                outcome.skipped_runtime,
-                outcome.failed
-            )
-        };
-        state.set_toast(summary, outcome.failed > 0);
-        workers.clean_rx = None;
-        trigger_rescan(state, workers);
+            };
+            state.set_toast(summary, outcome.failed > 0);
+            workers.clean_rx = None;
+            trigger_rescan(state, workers);
+        }
     }
 
-    if let Some(rx) = &workers.purge_rx
-        && let Ok(sum) = rx.try_recv()
-    {
-        state.purging = false;
-        let msg = if !sum.errors.is_empty() && sum.purged_count == 0 {
-            sum.errors.join("; ")
-        } else if !sum.errors.is_empty() {
-            if is_zh() {
+    match workers.purge_rx.as_ref().map(|rx| rx.try_recv()) {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.purging = false;
+            workers.purge_rx = None;
+            worker_failed(state);
+        }
+        Some(Ok(sum)) => {
+            state.purging = false;
+            let msg = if !sum.errors.is_empty() && sum.purged_count == 0 {
+                sum.errors.join("; ")
+            } else if !sum.errors.is_empty() {
+                if is_zh() {
+                    format!(
+                        "已清除 {} 项，部分操作失败 · {}",
+                        sum.purged_count, sum.errors[0]
+                    )
+                } else {
+                    format!(
+                        "Purged {} items with errors · {}",
+                        sum.purged_count, sum.errors[0]
+                    )
+                }
+            } else if is_zh() {
                 format!(
-                    "已清除 {} 项，部分操作失败 · {}",
-                    sum.purged_count, sum.errors[0]
+                    "已永久清除隔离项: 释放 {} 项 ({})",
+                    sum.purged_count,
+                    format_bytes(sum.freed_bytes)
                 )
             } else {
                 format!(
-                    "Purged {} items with errors · {}",
-                    sum.purged_count, sum.errors[0]
+                    "Purged from quarantine: freed {} item(s) ({})",
+                    sum.purged_count,
+                    format_bytes(sum.freed_bytes)
                 )
-            }
-        } else if is_zh() {
-            format!(
-                "已永久清除隔离项: 释放 {} 项 ({})",
-                sum.purged_count,
-                format_bytes(sum.freed_bytes)
-            )
-        } else {
-            format!(
-                "Purged from quarantine: freed {} item(s) ({})",
-                sum.purged_count,
-                format_bytes(sum.freed_bytes)
-            )
-        };
-        state.set_toast(msg, !sum.errors.is_empty());
-        state.refresh_guard_info();
-        state.refresh_live_disks();
-        workers.purge_rx = None;
+            };
+            state.set_toast(msg, !sum.errors.is_empty());
+            state.refresh_guard_info();
+            state.refresh_live_disks();
+            workers.purge_rx = None;
+        }
     }
 
-    if let Some(rx) = &workers.restore_rx
-        && let Ok(sum) = rx.try_recv()
-    {
-        state.restoring = false;
-        let msg = if !sum.errors.is_empty() && sum.restored_count == 0 {
-            sum.errors.join("; ")
-        } else if is_zh() {
-            if sum.errors.is_empty() {
+    match workers.restore_rx.as_ref().map(|rx| rx.try_recv()) {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.restoring = false;
+            workers.restore_rx = None;
+            worker_failed(state);
+        }
+        Some(Ok(sum)) => {
+            state.restoring = false;
+            let msg = if !sum.errors.is_empty() && sum.restored_count == 0 {
+                sum.errors.join("; ")
+            } else if is_zh() {
+                if sum.errors.is_empty() {
+                    format!(
+                        "已全部原路还原: {} 项 ({})",
+                        sum.restored_count,
+                        format_bytes(sum.restored_bytes)
+                    )
+                } else {
+                    format!(
+                        "已还原 {} 项 ({})，跳过或失败 {} 项",
+                        sum.restored_count,
+                        format_bytes(sum.restored_bytes),
+                        sum.errors.len()
+                    )
+                }
+            } else if sum.errors.is_empty() {
                 format!(
-                    "已全部原路还原: {} 项 ({})",
+                    "Restored all: {} item(s) ({})",
                     sum.restored_count,
                     format_bytes(sum.restored_bytes)
                 )
             } else {
                 format!(
-                    "已还原 {} 项 ({})，跳过或失败 {} 项",
+                    "Restored {} item(s) ({}), skipped or failed {}",
                     sum.restored_count,
                     format_bytes(sum.restored_bytes),
                     sum.errors.len()
                 )
-            }
-        } else if sum.errors.is_empty() {
-            format!(
-                "Restored all: {} item(s) ({})",
-                sum.restored_count,
-                format_bytes(sum.restored_bytes)
-            )
-        } else {
-            format!(
-                "Restored {} item(s) ({}), skipped or failed {}",
-                sum.restored_count,
-                format_bytes(sum.restored_bytes),
-                sum.errors.len()
-            )
-        };
-        state.set_toast(msg, !sum.errors.is_empty());
-        state.refresh_guard_info();
-        state.refresh_live_disks();
-        workers.restore_rx = None;
-        trigger_rescan(state, workers);
+            };
+            state.set_toast(msg, !sum.errors.is_empty());
+            state.refresh_guard_info();
+            state.refresh_live_disks();
+            workers.restore_rx = None;
+            trigger_rescan(state, workers);
+        }
     }
 
-    if let Some(rx) = &workers.cache_rx
-        && let Ok(res) = rx.try_recv()
-    {
-        state.cache_cleaning = false;
-        match res {
-            Ok(msg) => state.set_toast(msg, false),
-            Err(err) => state.set_toast(err, true),
+    match workers.cache_rx.as_ref().map(|rx| rx.try_recv()) {
+        None | Some(Err(TryRecvError::Empty)) => {}
+        Some(Err(TryRecvError::Disconnected)) => {
+            state.cache_cleaning = false;
+            workers.cache_rx = None;
+            worker_failed(state);
         }
-        workers.cache_rx = None;
-        trigger_rescan(state, workers);
+        Some(Ok(res)) => {
+            state.cache_cleaning = false;
+            match res {
+                Ok(msg) => state.set_toast(msg, false),
+                Err(err) => state.set_toast(err, true),
+            }
+            workers.cache_rx = None;
+            trigger_rescan(state, workers);
+        }
     }
 }
 
@@ -772,9 +843,7 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent, workers: &mut AsyncWork
                     }
                     if is_right {
                         state.toggle_current_selection();
-                    } else if was_same
-                        && let TmpRow::Group(gi) = rows[idx]
-                    {
+                    } else if was_same && let TmpRow::Group(gi) = rows[idx] {
                         if !state.expanded_tmp_groups.remove(&gi) {
                             state.expanded_tmp_groups.insert(gi);
                         }
@@ -826,7 +895,10 @@ fn apply_modal_action(state: &mut AppState, action: ModalAction, workers: &mut A
             state.selected_tmp_ids.clear();
             state.cleaning = true;
             state.set_toast(
-                tr("正在后台执行安全清理，请稍候...", "Running safe cleanup in background..."),
+                tr(
+                    "正在后台执行安全清理，请稍候...",
+                    "Running safe cleanup in background...",
+                ),
                 false,
             );
             workers.clean_rx = Some(spawn_clean(plan, state.config.clone(), volumes));
@@ -885,7 +957,10 @@ fn apply_modal_action(state: &mut AppState, action: ModalAction, workers: &mut A
             state.modal = None;
             state.restoring = true;
             state.set_toast(
-                tr("正在后台全部原路还原隔离仓...", "Restoring all quarantined items in background..."),
+                tr(
+                    "正在后台全部原路还原隔离仓...",
+                    "Restoring all quarantined items in background...",
+                ),
                 false,
             );
             workers.restore_rx = Some(spawn_restore_all(batches));
@@ -899,29 +974,28 @@ fn apply_modal_action(state: &mut AppState, action: ModalAction, workers: &mut A
                 start_cache_clean(state, workers, cache);
             }
         }
-        (ModalState::EditRules { draft, .. }, ModalAction::SaveRules) => {
-            match draft.save() {
-                Ok(()) => {
-                    state.config = *draft;
-                    state.modal = None;
-                    state.set_toast(
-                        tr(
-                            "规则已保存到 ~/.config/devreaper/config.toml 并立即生效",
-                            "Policy saved to ~/.config/devreaper/config.toml and applied",
-                        ),
-                        false,
-                    );
-                    trigger_rescan(state, workers);
-                }
-                Err(e) => state.set_toast(e, true),
+        (ModalState::EditRules { draft, .. }, ModalAction::SaveRules) => match draft.save() {
+            Ok(()) => {
+                state.config = *draft;
+                state.modal = None;
+                state.set_toast(
+                    tr(
+                        "规则已保存到 ~/.config/devreaper/config.toml 并立即生效",
+                        "Policy saved to ~/.config/devreaper/config.toml and applied",
+                    ),
+                    false,
+                );
+                trigger_rescan(state, workers);
             }
-        }
+            Err(e) => state.set_toast(e, true),
+        },
         _ => {}
     }
 }
 
 fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C'))
+    {
         state.should_quit = true;
         return;
     }
@@ -951,17 +1025,15 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             },
             ModalState::ConfirmPurgeAll { .. }
             | ModalState::ConfirmPurgeOne { .. }
-            | ModalState::ConfirmRestoreAll { .. } => {
-                match key.code {
-                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-                        apply_modal_action(state, ModalAction::Cancel, workers)
-                    }
-                    KeyCode::Char('y' | 'Y') => {
-                        apply_modal_action(state, ModalAction::Confirm, workers)
-                    }
-                    _ => {}
+            | ModalState::ConfirmRestoreAll { .. } => match key.code {
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => {
+                    apply_modal_action(state, ModalAction::Cancel, workers)
                 }
-            }
+                KeyCode::Char('y' | 'Y') => {
+                    apply_modal_action(state, ModalAction::Confirm, workers)
+                }
+                _ => {}
+            },
             ModalState::CacheClean { caches, mut cursor } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q' | 'Q') => state.modal = None,
                 KeyCode::Down | KeyCode::Char('j' | 'J') => {
@@ -1064,6 +1136,10 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
         }
         KeyCode::PageUp | KeyCode::Char('[') => {
             state.scroll_detail(-3);
+            return;
+        }
+        KeyCode::Char('R') if state.tab == Tab::Guard => {
+            trigger_guard_restore_selected(state, workers, true);
             return;
         }
         KeyCode::Char('r' | 'R') => {
@@ -1215,39 +1291,12 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             KeyCode::Char('e' | 'E') => open_edit_rules_modal(state),
             KeyCode::Char('o' | 'O') => trigger_open_selected_in_fm(state),
             KeyCode::Char('u') => trigger_guard_restore_one(state, workers),
+            KeyCode::Char('R') => trigger_guard_restore_selected(state, workers, true),
             KeyCode::Char('U') => trigger_guard_restore_all(state),
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('c' | 'C') => {
                 trigger_guard_purge_one(state);
             }
-            KeyCode::Char('p') if state.all_disks_selected() => {
-                trigger_guard_purge_all(state, true)
-            }
-            KeyCode::Char('p') => {
-                let Some(dev) = state.effective_disk().map(|disk| disk.dev_id) else {
-                    return;
-                };
-                let store = QuarantineStore::default_store();
-                let Some(volume) = state.checked_volume_key(dev) else {
-                    return;
-                };
-                let sum = store.purge_expired_on_volume(Utc::now(), &volume);
-                let msg = if is_zh() {
-                    format!(
-                        "已永久删除本盘到期隔离项 {} 项（{}）",
-                        sum.purged_count,
-                        format_bytes(sum.freed_bytes)
-                    )
-                } else {
-                    format!(
-                        "Purged {} expired items on this disk ({})",
-                        sum.purged_count,
-                        format_bytes(sum.freed_bytes)
-                    )
-                };
-                state.set_toast(msg, !sum.errors.is_empty());
-                state.refresh_guard_info();
-                state.refresh_live_disks();
-            }
+            KeyCode::Char('p') => trigger_guard_purge_all(state, true),
             KeyCode::Char('P') => trigger_guard_purge_all(state, false),
             KeyCode::Char('s' | 'S') => trigger_guard_toggle_service(state),
             KeyCode::Char('g' | 'G') => trigger_guard_dry_run(state, workers),
@@ -1291,7 +1340,10 @@ fn trigger_backup_selected_env(state: &mut AppState) {
             }
         } else {
             state.set_toast(
-                tr("正式基础环境无需导出备份", "Official base runtimes do not need backup"),
+                tr(
+                    "正式基础环境无需导出备份",
+                    "Official base runtimes do not need backup",
+                ),
                 false,
             );
         }
@@ -1302,7 +1354,10 @@ fn trigger_guard_toggle_service(state: &mut AppState) {
     if state.guard_status.running || state.guard_status.installed {
         match uninstall_guard_service() {
             Ok(()) => state.set_toast(
-                tr("后台防爆守卫已停止并卸载", "Guard daemon stopped and uninstalled"),
+                tr(
+                    "后台防爆守卫已停止并卸载",
+                    "Guard daemon stopped and uninstalled",
+                ),
                 false,
             ),
             Err(e) => state.set_toast(e, true),
@@ -1326,14 +1381,20 @@ fn trigger_guard_toggle_service(state: &mut AppState) {
 fn trigger_guard_dry_run(state: &mut AppState, workers: &mut AsyncWorkers) {
     if state.guard_checking {
         state.set_toast(
-            tr("试跑巡检正在进行中，请稍候...", "Guard dry-run already in progress..."),
+            tr(
+                "试跑巡检正在进行中，请稍候...",
+                "Guard dry-run already in progress...",
+            ),
             false,
         );
         return;
     }
     state.guard_checking = true;
     state.set_toast(
-        tr("已启动后台试跑巡检（不会真删）...", "Started background dry-run tick..."),
+        tr(
+            "已启动后台试跑巡检（不会真删）...",
+            "Started background dry-run tick...",
+        ),
         false,
     );
     workers.guard_rx = Some(spawn_guard_dry_run(state.config.clone()));
@@ -1387,9 +1448,9 @@ fn toggle_freeze_selected(state: &mut AppState, workers: &mut AsyncWorkers) {
         Tab::Temp => {
             let rows = state.visible_tmp_rows();
             match rows.get(state.tmp_cursor) {
-                Some(&TmpRow::Entry(gi, ei)) => report.tmp_groups[gi].entries[ei]
-                    .active_procs
-                    .clone(),
+                Some(&TmpRow::Entry(gi, ei)) => {
+                    report.tmp_groups[gi].entries[ei].active_procs.clone()
+                }
                 _ => Vec::new(),
             }
         }
@@ -1435,10 +1496,9 @@ fn move_cursor_down(state: &mut AppState) {
                     *cursor += 1;
                 }
             }
-            ModalState::EditRules { cursor, .. }
-                if *cursor < 6 => {
-                    *cursor += 1;
-                }
+            ModalState::EditRules { cursor, .. } if *cursor < 6 => {
+                *cursor += 1;
+            }
             _ => {}
         }
         return;
@@ -1506,7 +1566,10 @@ fn move_cursor_up(state: &mut AppState) {
 fn flip_language_with_toast(state: &mut AppState) {
     let next = toggle_lang();
     let msg = if is_zh() {
-        format!("已切换为 {}（按 r 可极速同步刷新扫描详情文案）", next.display_name())
+        format!(
+            "已切换为 {}（按 r 可极速同步刷新扫描详情文案）",
+            next.display_name()
+        )
     } else {
         format!(
             "Switched to {} (press r to refresh scan reason details)",
@@ -1519,17 +1582,16 @@ fn flip_language_with_toast(state: &mut AppState) {
 fn trigger_clean_selected_cache(state: &mut AppState, workers: &mut AsyncWorkers) {
     if state.cache_cleaning {
         state.set_toast(
-            tr("正在清理其他缓存，请稍候...", "Another cache cleanup is in progress..."),
+            tr(
+                "正在清理其他缓存，请稍候...",
+                "Another cache cleanup is in progress...",
+            ),
             false,
         );
         return;
     }
-    let Some(cache) = state.selected_cache().cloned()
-    else {
-        state.set_toast(
-            tr("未选中可清理的开发缓存", "No cache selected"),
-            false,
-        );
+    let Some(cache) = state.selected_cache().cloned() else {
+        state.set_toast(tr("未选中可清理的开发缓存", "No cache selected"), false);
         return;
     };
     start_cache_clean(state, workers, cache);
@@ -1566,12 +1628,13 @@ fn start_cache_clean(state: &mut AppState, workers: &mut AsyncWorkers, cache: Ca
 }
 
 fn open_cache_clean_modal(state: &mut AppState) {
-    let caches: Vec<_> = state.visible_caches().filter(|c| c.is_cleanable()).cloned().collect();
+    let caches: Vec<_> = state
+        .visible_caches()
+        .filter(|c| c.is_cleanable())
+        .cloned()
+        .collect();
     if caches.is_empty() {
-        state.set_toast(
-            tr("没有可一键清理的缓存", "No cleanable caches"),
-            false,
-        );
+        state.set_toast(tr("没有可一键清理的缓存", "No cleanable caches"), false);
         return;
     }
     state.modal = Some(ModalState::CacheClean { caches, cursor: 0 });
@@ -1618,12 +1681,20 @@ fn trigger_rescan(state: &mut AppState, workers: &mut AsyncWorkers) {
 }
 
 fn trigger_guard_restore_one(state: &mut AppState, workers: &mut AsyncWorkers) {
+    trigger_guard_restore_selected(state, workers, false);
+}
+
+fn trigger_guard_restore_selected(
+    state: &mut AppState,
+    workers: &mut AsyncWorkers,
+    rename_on_conflict: bool,
+) {
     if let Some(item) = state.quarantine_items.get(state.quarantine_cursor).cloned() {
         let store = QuarantineStore::default_store();
         let Some(volume) = state.checked_volume_key(item.dev_id) else {
             return;
         };
-        match store.restore_item_on_volume(&item.id, true, Some(&volume)) {
+        match store.restore_item_with_options(&item.id, true, Some(&volume), rename_on_conflict) {
             Ok(restored) => {
                 let msg = if is_zh() {
                     format!(
@@ -1643,7 +1714,19 @@ fn trigger_guard_restore_one(state: &mut AppState, workers: &mut AsyncWorkers) {
                 state.refresh_live_disks();
                 trigger_rescan(state, workers);
             }
-            Err(e) => state.set_toast(e, true),
+            Err(e) => {
+                let conflict = e.contains("原路径已存在") || e.contains("already exists");
+                let msg = if conflict {
+                    if is_zh() {
+                        format!("{e} · 按 Shift+R 改名还原为 .restored")
+                    } else {
+                        format!("{e} · Press Shift+R to restore as .restored")
+                    }
+                } else {
+                    e
+                };
+                state.set_toast(msg, true);
+            }
         }
     } else {
         state.set_toast(
@@ -1751,7 +1834,10 @@ fn trigger_open_selected_in_fm(state: &mut AppState) {
     };
 
     let Some(path) = target else {
-        state.set_toast(tr("当前没有可定位的路径", "No path selected to reveal"), false);
+        state.set_toast(
+            tr("当前没有可定位的路径", "No path selected to reveal"),
+            false,
+        );
         return;
     };
     match reveal_in_file_manager(&path) {
@@ -1773,7 +1859,10 @@ fn trigger_toggle_whitelist(state: &mut AppState, workers: &mut AsyncWorkers) {
             let selected_env = state.report.as_ref().and_then(|report| {
                 let rows = state.visible_env_rows();
                 if let Some(&EnvListRow::Env(idx)) = rows.get(state.env_cursor) {
-                    report.envs.get(idx).map(|e| (e.id.clone(), e.name.clone(), e.path.clone()))
+                    report
+                        .envs
+                        .get(idx)
+                        .map(|e| (e.id.clone(), e.name.clone(), e.path.clone()))
                 } else {
                     None
                 }
@@ -1796,7 +1885,9 @@ fn trigger_toggle_whitelist(state: &mut AppState, workers: &mut AsyncWorkers) {
                 Ok(()) => {
                     let msg = if is_zh() {
                         if added {
-                            format!("已将 {name} 加入保护白名单（已保存 config.toml，后续不会清理）")
+                            format!(
+                                "已将 {name} 加入保护白名单（已保存 config.toml，后续不会清理）"
+                            )
                         } else {
                             format!("已将 {name} 移出保护白名单（已保存 config.toml）")
                         }

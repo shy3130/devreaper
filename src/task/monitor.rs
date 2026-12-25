@@ -15,6 +15,7 @@ pub(super) struct Outcome {
     pub peak: u64,
     pub busy: bool,
     pub stopped: bool,
+    pub timed_out: bool,
 }
 
 pub(super) fn run(
@@ -22,6 +23,7 @@ pub(super) fn run(
     root: &Path,
     limit: u64,
     stop: bool,
+    timeout: Option<Duration>,
 ) -> Result<Outcome, String> {
     let interrupted = Arc::new(AtomicBool::new(false));
     crate::platform::register_term_signal(interrupted.clone());
@@ -54,9 +56,11 @@ pub(super) fn run(
                 peak,
                 stopped: true,
                 busy: false,
+                timed_out: false,
             });
         }
     }
+    let spawned_at = Instant::now();
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let pgid = -(child.id() as i32);
@@ -98,9 +102,17 @@ pub(super) fn run(
             }
             return Ok(outcome);
         }
-        if cancel || (warned && stop) {
+        let timed_out = timeout.is_some_and(|limit| spawned_at.elapsed() >= limit);
+        if cancel || timed_out || (warned && stop) {
             outcome.stopped = true;
-            outcome.code = if cancel { 130 } else { 2 };
+            outcome.timed_out = timed_out && !cancel;
+            outcome.code = if cancel {
+                130
+            } else if timed_out {
+                124
+            } else {
+                2
+            };
             // The group leader has not been reaped, so its PID cannot have been reused.
             #[cfg(unix)]
             unsafe {
@@ -118,5 +130,29 @@ pub(super) fn run(
             return Ok(outcome);
         }
         std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wall_clock_timeout_kills_process_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30"]);
+        let start = Instant::now();
+        let out = run(
+            cmd,
+            tmp.path(),
+            u64::MAX,
+            false,
+            Some(Duration::from_millis(200)),
+        )
+        .unwrap();
+        assert!(out.timed_out && out.stopped);
+        assert_eq!(out.code, 124);
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

@@ -72,7 +72,7 @@ fn query_tool(bin: &Path, args: &[&str]) -> Option<String> {
             let _ = tx.send(buf);
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
@@ -85,8 +85,7 @@ fn query_tool(bin: &Path, args: &[&str]) -> Option<String> {
             }
         }
     }
-    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()
+    rx.recv_timeout(Duration::from_secs(1)).ok()
 }
 
 // Never treat warnings or multiple lines as a valid directory.

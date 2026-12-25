@@ -1,4 +1,5 @@
 pub mod disk;
+pub mod exec;
 pub mod notify;
 pub mod open_files;
 pub(crate) mod picker;
@@ -32,7 +33,8 @@ pub fn register_term_signal(term: Arc<AtomicBool>) {
     #[cfg(unix)]
     {
         let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&term));
-        let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, term);
+        let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term));
+        let _ = signal_hook::flag::register(signal_hook::consts::SIGHUP, term);
     }
     #[cfg(windows)]
     {

@@ -5,12 +5,12 @@
       <stop offset="100%" stop-color="#101013"/>
     </linearGradient>
     <radialGradient id="dr-glow" cx="152" cy="92" r="118" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="rgba(251, 146, 60, 0.14)"/>
-      <stop offset="100%" stop-color="rgba(0, 0, 0, 0)"/>
+      <stop offset="0%" stop-color="#fb923c" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="dr-rim" x1="128" y1="8" x2="128" y2="248" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="rgba(255, 255, 255, 0.24)"/>
-      <stop offset="100%" stop-color="rgba(255, 255, 255, 0.10)"/>
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.10"/>
     </linearGradient>
     <linearGradient id="dr-pri" x1="60" y1="48" x2="196" y2="208" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff"/>

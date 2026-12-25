@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -69,6 +70,9 @@ struct RunArgs {
     /// Stop this job if observed over budget. Otherwise only warn.
     #[arg(long)]
     stop_on_limit: bool,
+    /// 墙钟超时秒数（超时先 SIGTERM 再 SIGKILL 进程组）；默认不设超时
+    #[arg(long, value_name = "SECS")]
+    pub timeout_secs: Option<u64>,
     /// Keep the task directory even after a verified archive
     #[arg(long)]
     keep: bool,
@@ -246,7 +250,7 @@ fn launch(args: RunArgs) -> Result<i32, String> {
             "{}",
             serde_json::json!({
                 "dry_run":true,"automatic":args.auto,"workspace":workspace,"environment":selected,"python":args.python,
-                "budget_bytes":limit,"stop_on_limit":args.stop_on_limit,
+                "budget_bytes":limit,"stop_on_limit":args.stop_on_limit,"timeout_secs":args.timeout_secs,
                 "finish_mode":plan,"auto_archive":plan == FinishMode::Archive,
                 "quarantine_on_success":plan != FinishMode::Retain && !args.keep,
                 "requires_nonempty_result":plan == FinishMode::Archive,
@@ -306,7 +310,15 @@ fn launch(args: RunArgs) -> Result<i32, String> {
     let mut report = finish::Report::default();
     let result = selected
         .prepare(&args, &root, limit)
-        .and_then(|cmd| monitor::run(cmd, &root, limit, args.stop_on_limit))
+        .and_then(|cmd| {
+            monitor::run(
+                cmd,
+                &root,
+                limit,
+                args.stop_on_limit,
+                args.timeout_secs.map(Duration::from_secs),
+            )
+        })
         .unwrap_or_else(|error| {
             report.reason = Some(error);
             monitor::Outcome {
@@ -359,6 +371,8 @@ fn launch(args: RunArgs) -> Result<i32, String> {
         report.reason = Some(
             if result.busy {
                 tr("仍有子进程，暂不归档", "Workers still active")
+            } else if result.timed_out {
+                tr("任务超出墙钟超时被终止", "Job killed after wall-clock timeout")
             } else if result.stopped {
                 tr("任务已中止", "Job stopped")
             } else {
@@ -371,7 +385,7 @@ fn launch(args: RunArgs) -> Result<i32, String> {
         eprintln!(
             "{}",
             serde_json::json!({"task":task,"exit_code":code,"root":root,"finish_mode":mode,"auto_archive":mode == FinishMode::Archive,
-            "budget_exceeded":result.peak>limit,"stopped":result.stopped,"outcome":report,
+            "budget_exceeded":result.peak>limit,"stopped":result.stopped,"timed_out":result.timed_out,"outcome":report,
             "retention_hours":current.quarantine.retention_hours.max(1)})
         );
     } else {

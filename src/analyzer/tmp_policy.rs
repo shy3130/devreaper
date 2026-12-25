@@ -105,10 +105,17 @@ pub(crate) fn build_tmp_groups_with_stats(
                     continue;
                 }
 
-                let age_secs = entry
-                    .modified_at
-                    .map(|t| (now - t).num_seconds().max(0))
-                    .unwrap_or(i64::MAX);
+                let Some(modified_at) = entry.modified_at else {
+                    entry.disposition = TmpDisposition::CoolingDown;
+                    entry.reason = if is_zh() {
+                        "无法确认修改时间，保守保留".to_string()
+                    } else {
+                        "Modification time unknown; kept conservatively".to_string()
+                    };
+                    kept_slots += 1;
+                    continue;
+                };
+                let age_secs = (now - modified_at).num_seconds().max(0);
 
                 if age_secs < min_idle_secs {
                     entry.disposition = TmpDisposition::CoolingDown;
@@ -218,5 +225,35 @@ mod tests {
         assert_eq!(groups[0].item_count, 5);
         assert_eq!(groups[0].reclaimable_count, 2);
         assert_eq!(groups[0].reclaimable_bytes, 2_000_000);
+    }
+
+    #[test]
+    fn unknown_mtime_is_never_reclaimable() {
+        let now = Utc::now();
+        let mut cfg = Config::default();
+        cfg.tmp.keep_latest_per_group = 0;
+        cfg.tmp.min_idle_minutes = 0;
+        let raw = vec![RawTmpEntry {
+            name: "unknownmtime.ABC12345".into(),
+            path: PathBuf::from("/private/tmp/unknownmtime.ABC12345"),
+            root: TmpRoot::PrivateTmp,
+            group_key: "unknownmtime*".into(),
+            size: DirSize {
+                bytes: 2_000_000,
+                file_count: 1,
+                latest_mtime: None,
+            },
+            modified_at: None,
+        }];
+        let (groups, _) = build_tmp_groups(
+            raw,
+            &cfg,
+            &ProcessSnapshot::default(),
+            &OpenFileSnapshot::default(),
+            now,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].reclaimable_count, 0);
+        assert_eq!(groups[0].entries[0].disposition, TmpDisposition::CoolingDown);
     }
 }

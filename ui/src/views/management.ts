@@ -20,7 +20,7 @@ function vaultClock(q: QuarantineView, now: number) {
 }
 
 function restoreButton(q: QuarantineView, small = false) {
-  if (q.original_occupied) return `<span class="decision review" title="${tr('原路径已被占用，点击此行查看处理方法。', 'Original path occupied. Select the row for help.')}">${icons.lock(12)}${tr('路径占用', 'Conflict')}</span>`;
+  if (q.original_occupied) return `<span style="display:inline-flex;align-items:center;gap:6px;"><span class="decision review" title="${tr('原路径已被占用', 'Original path occupied')}">${icons.lock(12)}${tr('路径占用', 'Conflict')}</span><button class="btn btn-xs" ${ui.busyKey ? 'disabled' : ''} data-action="restore-renamed" data-id="${esc(q.id)}" title="${tr('自动改名还原为 .restored，不覆盖已有文件', 'Restore as .restored without overwriting existing files')}">${tr('改名还原', 'Rename restore')}</button></span>`;
   const label = small ? tr('还原', 'Restore') : tr('还原到原位置', 'Restore to original path');
   return `<button class="btn btn-ok ${small ? 'btn-xs' : ''}" ${ui.busyKey ? 'disabled' : ''} data-action="restore" data-id="${esc(q.id)}"
     title="${esc(q.original_path)}">${icons.undo(13)}${ui.busyKey === 'r:' + q.id ? tr('还原中…', 'Restoring…') : label}</button>`;

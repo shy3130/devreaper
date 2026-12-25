@@ -59,7 +59,12 @@ pub fn render_scrollable_pane<'a>(
         let text_area = Rect::new(area.x, area.y, text_width, area.height);
         f.render_widget(para, text_area);
 
-        let bar_area = Rect::new(area.x + area.width.saturating_sub(1), area.y, 1, area.height);
+        let bar_area = Rect::new(
+            area.x + area.width.saturating_sub(1),
+            area.y,
+            1,
+            area.height,
+        );
         let h = area.height as usize;
         let thumb_h = ((h * h) / (total_lines.max(1) as usize)).clamp(1, h);
         let max_top = h.saturating_sub(thumb_h);
@@ -140,11 +145,7 @@ fn estimate_wrapped_lines(lines: &[Line<'_>], width: u16) -> u16 {
         .iter()
         .map(|l| {
             let lw = l.width();
-            if lw <= w {
-                1
-            } else {
-                lw.div_ceil(w) + 1
-            }
+            if lw <= w { 1 } else { lw.div_ceil(w) + 1 }
         })
         .sum::<usize>()
         .min(u16::MAX as usize) as u16
@@ -283,9 +284,7 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
         Span::raw(" "),
         Span::styled(
             "❖",
-            Style::default()
-                .fg(logo_color)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(logo_color).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
         Span::styled(
@@ -335,9 +334,7 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
         } else {
             left_spans.push(Span::styled(
                 label,
-                Style::default()
-                    .fg(Theme::SUBTEXT)
-                    .bg(Theme::BG_SIDEBAR),
+                Style::default().fg(Theme::SUBTEXT).bg(Theme::BG_SIDEBAR),
             ));
         }
         left_spans.push(Span::raw(" "));
@@ -645,6 +642,8 @@ fn render_slim_dock(f: &mut Frame, area: Rect, state: &mut AppState) {
                 if !state.quarantine_items.is_empty() {
                     hints.push(("u/U", tr("还原单项/全部", "Restore one/all")));
                     hints.push(("c/P", tr("永久删除单项/全部", "Purge one/all")));
+                    hints.push(("p", tr("清到期", "Purge expired")));
+                    hints.push(("R", tr("改名还原", "Rename restore")));
                 }
                 hints.extend([
                     ("s", tr("启停守护", "Guard")),

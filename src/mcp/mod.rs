@@ -55,6 +55,7 @@ pub struct McpServer {
     resources: Arc<Mutex<ResourceMonitor>>,
     monitor_scan: Option<MonitorScan>,
     pending_plans: HashMap<String, CleanPlan>,
+    plan_order: std::collections::VecDeque<String>,
     plan_seq: u64,
 }
 
@@ -69,6 +70,7 @@ impl McpServer {
             resources: Arc::default(),
             monitor_scan: None,
             pending_plans: HashMap::new(),
+            plan_order: std::collections::VecDeque::new(),
             plan_seq: 0,
         }
     }
@@ -196,7 +198,16 @@ impl McpServer {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let result = self.call_tool(name, &args);
+                let result = if !catalog::is_known_tool(name) {
+                    app_err(&format!("Unknown tool: {name}"))
+                } else {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.call_tool(name, &args)
+                    })) {
+                        Ok(v) => v,
+                        Err(_) => app_err(&format!("Internal error executing tool `{name}`")),
+                    }
+                };
                 json!({ "jsonrpc": "2.0", "id": id, "result": result })
             }
             "prompts/list" => json!({

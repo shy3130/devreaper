@@ -1,6 +1,6 @@
-use crate::cleaner::audit::append_audit;
+use crate::cleaner::audit::append_audit_with;
 use crate::cleaner::safety::{EXTERNAL_VAULT, in_quarantine};
-use crate::config::Config;
+use crate::config::{Config, write_atomic};
 use crate::domain::{AuditAction, AuditRecord, CleanItem, CleanMode, QuarantineItem};
 use crate::i18n::{is_zh, tr};
 use crate::platform::disk::{list_disks, path_dev_id, volume_matches, volume_uuid};
@@ -19,12 +19,15 @@ struct StoredItem {
     item: QuarantineItem,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     volume_uuid: Option<String>,
+    #[serde(default)]
+    pending: bool,
 }
 
 /// 延迟隔离仓管理器：同盘毫秒级 rename 暂存 -> 缓冲期内一键原路还原 -> 到期或低盘急救自动物理释放
 #[derive(Debug, Clone)]
 pub struct QuarantineStore {
     root_dir: PathBuf,
+    audit_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,7 +50,18 @@ impl QuarantineStore {
     }
 
     pub fn new(root_dir: PathBuf) -> Self {
-        Self { root_dir }
+        Self {
+            audit_path: Some(root_dir.parent().unwrap_or(&root_dir).join("audit.jsonl")),
+            root_dir,
+        }
+    }
+
+    pub(crate) fn audit_log_path(&self) -> Option<&Path> {
+        self.audit_path.as_deref()
+    }
+
+    pub(crate) fn root_dir_for_backup(&self) -> &Path {
+        &self.root_dir
     }
 
     fn records_dir(&self) -> PathBuf {
@@ -77,6 +91,9 @@ impl QuarantineStore {
         let payloads_dir = self.default_payloads_dir();
         fs::create_dir_all(&records_dir).map_err(|e| format!("创建隔离仓元数据目录失败: {e}"))?;
         fs::create_dir_all(&payloads_dir).map_err(|e| format!("创建隔离仓存储目录失败: {e}"))?;
+        // Hold an exclusive cross-process lock for the entire pending->rename transaction.
+        // A concurrent reconcile cannot delete our record between record write and rename.
+        let _txn_lock = self.acquire_move_lock()?;
 
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         let id = format!(
@@ -108,13 +125,20 @@ impl QuarantineStore {
         if src_dev == 0 || path_dev_id(parent) != src_dev || parent.is_symlink() {
             return Err(tr("无法确认同盘隔离仓", "Cannot verify a same-volume vault").into());
         }
-        let record = StoredItem {
+        let mut record = StoredItem {
             volume_uuid: volume_uuid(parent),
+            pending: true,
             item: QuarantineItem {
                 id: id.clone(),
                 kind: item.kind,
                 name: item.name.clone(),
-                original_path: item.path.clone(),
+                // task 项由内部按 task_dir() 拼出，保持原路径字面量以匹配 task_dir() 的到期回执校验；
+                // 其它项使用 canonicalize 结果避免软链接路径导致还原父目录偏差。
+                original_path: if item.reason.starts_with("task:") {
+                    item.path.clone()
+                } else {
+                    source.clone()
+                },
                 payload_path: payload_path.clone(),
                 dev_id: src_dev,
                 size_bytes: item.size_bytes,
@@ -167,11 +191,144 @@ impl QuarantineStore {
             });
         }
 
+        record.pending = false;
+        if let Ok(final_json) = serde_json::to_vec_pretty(&record) {
+            let _ = write_atomic(&record_path, &final_json);
+        }
+
         Ok(record.item)
+    }
+
+    fn move_lock_file(&self) -> PathBuf {
+        self.records_dir().join(".move.lock")
+    }
+
+    fn acquire_move_lock(&self) -> Result<fs::File, String> {
+        fs::create_dir_all(self.records_dir()).map_err(|e| e.to_string())?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(self.move_lock_file())
+            .map_err(|e| format!("打开隔离事务锁失败: {e}"))?;
+        file.lock().map_err(|e| format!("获取隔离事务锁失败: {e}"))?;
+        Ok(file)
+    }
+
+    /// 对账清理「已标记 pending、载荷不在隔离位、隔离目录在线、原路径仍在」的孤儿记录。
+    /// 绝不删除非 pending 记录或父目录不可达（如外接盘未挂载）的记录。返回清理的记录数。
+    /// 抢不到排他锁说明另一进程正在执行隔离移动事务，直接跳过本轮对账。
+    pub fn reconcile_pending_records(&self) -> usize {
+        let Ok(lock_file) = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(self.move_lock_file())
+        else {
+            return 0;
+        };
+        if lock_file.try_lock().is_err() {
+            return 0;
+        }
+        let Ok(rd) = fs::read_dir(self.records_dir()) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(raw) = fs::read(&p) else { continue };
+            let Ok(stored) = serde_json::from_slice::<StoredItem>(&raw) else {
+                continue;
+            };
+            if !stored.pending
+                || stored.item.id != id
+                || stored.item.payload_path.file_name() != Some(id.as_ref())
+            {
+                continue;
+            }
+            let payload = &stored.item.payload_path;
+            if payload.exists() {
+                continue;
+            }
+            let Some(parent) = payload.parent() else { continue };
+            // 父目录必须存在、可读且能确认设备号（非挂载点根目录伪装），否则视为卷离线跳过
+            if !parent.is_dir() || fs::read_dir(parent).is_err() || path_dev_id(parent) == 0 {
+                continue;
+            }
+            if !stored.item.original_path.exists() {
+                continue;
+            }
+            if fs::remove_file(&p).is_ok() {
+                removed += 1;
+                let _ = append_audit_with(&AuditRecord {
+                    timestamp: Utc::now(),
+                    action: AuditAction::QuarantinePurge,
+                    mode: Some(CleanMode::Quarantine),
+                    target_path: Some(stored.item.original_path.clone()),
+                    target_name: stored.item.name.clone(),
+                    bytes: 0,
+                    backup_path: None,
+                    status: "reconciled_record".to_string(),
+                    message: tr(
+                        "清理中断遗留的孤儿隔离记录（原物未移动）",
+                        "Removed orphaned pending quarantine record (original untouched)",
+                    )
+                    .to_string(),
+                }, self.audit_log_path());
+            }
+        }
+        removed
+    }
+
+    /// 返回记录本身可解析但载荷当前不可读（如外接盘未挂载/UUID 不符）的项目，绝不删除任何记录。
+    pub fn list_unavailable(&self) -> Vec<QuarantineItem> {
+        self.reconcile_pending_records();
+        let mut items = self.readable_records()
+            .into_iter()
+            .filter_map(|(id, stored)| match self.read_record(&id) {
+                Ok(_) => None,
+                Err(_) => Some(stored.item),
+            })
+            .collect::<Vec<_>>();
+        items.sort_by_key(|item| std::cmp::Reverse(item.quarantined_at));
+        items
+    }
+
+    fn readable_records(&self) -> Vec<(String, StoredItem)> {
+        let mut out = Vec::new();
+        let Ok(rd) = fs::read_dir(self.records_dir()) else {
+            return out;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                continue;
+            }
+            if let Ok(raw) = fs::read(&p)
+                && let Ok(stored) = serde_json::from_slice::<StoredItem>(&raw)
+                && stored.item.id == id
+            {
+                out.push((id.to_string(), stored));
+            }
+        }
+        out
     }
 
     /// 列出隔离仓内所有有效项目（按隔离时间倒序，最新在前）
     pub fn list_items(&self) -> Vec<QuarantineItem> {
+        self.reconcile_pending_records();
         let Ok(rd) = fs::read_dir(self.records_dir()) else {
             return Vec::new();
         };
@@ -277,8 +434,18 @@ impl QuarantineStore {
         write_audit: bool,
         volume: Option<&str>,
     ) -> Result<QuarantineItem, String> {
+        self.restore_item_with_options(id, write_audit, volume, false)
+    }
+
+    pub fn restore_item_with_options(
+        &self,
+        id: &str,
+        write_audit: bool,
+        volume: Option<&str>,
+        rename_on_conflict: bool,
+    ) -> Result<QuarantineItem, String> {
         let rec_path = self.record_path(id);
-        let item = self.read_record(id)?;
+        let mut item = self.read_record(id)?;
         if volume.is_some_and(|key| !volume_matches(&item.payload_path, key)) {
             return Err(tr("磁盘已变化，请重新确认", "Volume changed. Review again.").into());
         }
@@ -290,18 +457,23 @@ impl QuarantineStore {
             .into());
         }
 
+        let original_target = item.original_path.clone();
         if fs::symlink_metadata(&item.original_path).is_ok() {
-            return Err(if is_zh() {
-                format!(
-                    "原路径已存在新文件/目录，拒绝覆盖: {}",
-                    item.original_path.display()
-                )
+            if rename_on_conflict {
+                item.original_path = pick_restored_path(&original_target);
             } else {
-                format!(
-                    "Original path already exists; refusing to overwrite: {}",
-                    item.original_path.display()
-                )
-            });
+                return Err(if is_zh() {
+                    format!(
+                        "原路径已存在新文件/目录，拒绝覆盖: {}",
+                        item.original_path.display()
+                    )
+                } else {
+                    format!(
+                        "Original path already exists; refusing to overwrite: {}",
+                        item.original_path.display()
+                    )
+                });
+            }
         }
 
         if let Some(parent) = item.original_path.parent() {
@@ -317,9 +489,10 @@ impl QuarantineStore {
         })?;
 
         let _ = fs::remove_file(&rec_path);
+        let renamed = item.original_path != original_target;
 
         if write_audit {
-            let _ = append_audit(&AuditRecord {
+            let _ = append_audit_with(&AuditRecord {
                 timestamp: Utc::now(),
                 action: AuditAction::QuarantineRestore,
                 mode: Some(CleanMode::Quarantine),
@@ -328,8 +501,14 @@ impl QuarantineStore {
                 bytes: item.size_bytes,
                 backup_path: None,
                 status: "restored".to_string(),
-                message: tr("从延迟隔离仓一键原路还原", "Restored from quarantine").to_string(),
-            });
+                message: if renamed {
+                    tr("原路径冲突，已改名还原到: ", "Original path conflicted; restored as: ")
+                        .to_string()
+                        + &item.original_path.display().to_string()
+                } else {
+                    tr("从延迟隔离仓一键原路还原", "Restored from quarantine").to_string()
+                },
+            }, self.audit_log_path());
         }
 
         Ok(item)
@@ -337,7 +516,8 @@ impl QuarantineStore {
 
     /// 批量原路还原隔离仓内的全部项目（若某项原路径已存在新文件则安全跳过，不影响其余项目）
     pub fn restore_all(&self, write_audit: bool) -> RestoreSummary {
-        self.restore_list(self.list_items(), write_audit, |_| None)
+        self.reconcile_pending_records();
+        self.restore_list(self.list_items(), write_audit, |_| None, false)
     }
 
     pub(crate) fn restore_confirmed_on_volume(
@@ -347,7 +527,7 @@ impl QuarantineStore {
         volume: &str,
     ) -> RestoreSummary {
         match self.confirmed_items(ids, Some(volume)) {
-            Ok(items) => self.restore_list(items, write_audit, |_| Some(volume)),
+            Ok(items) => self.restore_list(items, write_audit, |_| Some(volume), false),
             Err(e) => RestoreSummary {
                 errors: vec![e],
                 ..Default::default()
@@ -357,10 +537,11 @@ impl QuarantineStore {
 
     /// The web view can select a subset across several volumes. Never expand
     /// an ID prefix or include entries added after the dialog was opened.
-    pub(crate) fn restore_selected(
+    pub fn restore_selected_with_options(
         &self,
         selected: &std::collections::HashMap<&str, &str>,
         write_audit: bool,
+        rename_on_conflict: bool,
     ) -> Result<RestoreSummary, String> {
         let mut items = self.list_items();
         items.retain(|item| selected.contains_key(item.id.as_str()));
@@ -377,7 +558,7 @@ impl QuarantineStore {
         {
             return Err(tr("磁盘已变化，请重新确认", "Volume changed. Review again.").into());
         }
-        Ok(self.restore_list(items, write_audit, |id| Some(selected[id])))
+        Ok(self.restore_list(items, write_audit, |id| Some(selected[id]), rename_on_conflict))
     }
 
     fn restore_list<'a>(
@@ -385,10 +566,16 @@ impl QuarantineStore {
         items: Vec<QuarantineItem>,
         write_audit: bool,
         volume: impl Fn(&str) -> Option<&'a str>,
+        rename_on_conflict: bool,
     ) -> RestoreSummary {
         let mut summary = RestoreSummary::default();
         for item in items {
-            match self.restore_item_on_volume(&item.id, write_audit, volume(&item.id)) {
+            match self.restore_item_with_options(
+                &item.id,
+                write_audit,
+                volume(&item.id),
+                rename_on_conflict,
+            ) {
                 Ok(restored) => {
                     summary.restored_count += 1;
                     summary.restored_bytes =
@@ -422,7 +609,7 @@ impl QuarantineStore {
         let _ = fs::remove_file(&rec_path);
 
         if write_audit {
-            let _ = append_audit(&AuditRecord {
+            let _ = append_audit_with(&AuditRecord {
                 timestamp: Utc::now(),
                 action: AuditAction::QuarantinePurge,
                 mode: Some(CleanMode::Permanent),
@@ -432,7 +619,7 @@ impl QuarantineStore {
                 backup_path: None,
                 status: "purged".to_string(),
                 message: reason.to_string(),
-            });
+            }, self.audit_log_path());
         }
 
         Ok(item.size_bytes)
@@ -440,11 +627,8 @@ impl QuarantineStore {
 
     /// 自动物理释放所有已过期的隔离项
     pub fn purge_expired(&self, now: DateTime<Utc>, write_audit: bool) -> PurgeSummary {
+        self.reconcile_pending_records();
         self.purge_due(now, write_audit, |_| true)
-    }
-
-    pub(crate) fn purge_expired_on_volume(&self, now: DateTime<Utc>, volume: &str) -> PurgeSummary {
-        self.purge_due(now, true, |item| volume_matches(&item.payload_path, volume))
     }
 
     /// Newly expired entries were not part of the multi-volume confirmation.
@@ -471,6 +655,7 @@ impl QuarantineStore {
         write_audit: bool,
         in_scope: impl Fn(&QuarantineItem) -> bool,
     ) -> PurgeSummary {
+        self.reconcile_pending_records();
         let mut summary = PurgeSummary::default();
         let reason = tr(
             "延迟隔离仓到期自动物理释放",
@@ -481,26 +666,51 @@ impl QuarantineStore {
             .into_iter()
             .filter(|i| i.is_expired(now) && in_scope(i))
             .collect();
-        let targets: Vec<_> = due
-            .iter()
-            .filter(|i| i.reason.starts_with("task:"))
-            .map(|i| i.payload_path.clone())
-            .collect();
-        let busy = (!targets.is_empty()).then(|| {
-            let procs = crate::platform::process::ProcessSnapshot::capture();
-            let open = crate::platform::open_files::OpenFileSnapshot::capture_current_user()
-                .pids_holding_targets(&targets);
-            (procs, open, Config::load())
-        });
+        if due.is_empty() {
+            return summary;
+        }
+        let targets: Vec<_> = due.iter().map(|i| i.payload_path.clone()).collect();
+        let procs = crate::platform::process::ProcessSnapshot::capture();
+        let snapshot = crate::platform::open_files::OpenFileSnapshot::capture_current_user();
+        if snapshot.degraded {
+            summary.errors.push(tr(
+                "句柄检测不可用，已跳过自动清除保护",
+                "Open-file inspection unavailable; skipped automatic purge for safety",
+            ).to_string());
+            return summary;
+        }
+        let open = snapshot.pids_holding_targets(&targets);
+        let cfg = Config::load();
         for item in due {
-            if item.reason.starts_with("task:")
-                && (busy.as_ref().is_none_or(|(procs, open, cfg)| {
-                    !procs.matches_dir(&item.payload_path).is_empty()
-                        || open.contains_key(&item.payload_path)
-                        || cfg.is_protected_env(&item.original_path)
-                        || cfg.is_protected_env(&item.payload_path)
-                }) || !crate::task::finish::expired_and_verified(&item))
-            {
+            let process_hit = !procs.matches_dir(&item.payload_path).is_empty();
+            let open_hit = open.contains_key(&item.payload_path);
+            if item.reason.starts_with("task:") {
+                if process_hit
+                    || open_hit
+                    || cfg.is_protected_env(&item.original_path)
+                    || cfg.is_protected_env(&item.payload_path)
+                    || !crate::task::finish::expired_and_verified(&item)
+                {
+                    continue;
+                }
+            } else if process_hit || open_hit {
+                if write_audit {
+                    let _ = append_audit_with(&AuditRecord {
+                        timestamp: Utc::now(),
+                        action: AuditAction::QuarantinePurge,
+                        mode: Some(CleanMode::Quarantine),
+                        target_path: Some(item.original_path.clone()),
+                        target_name: item.name.clone(),
+                        bytes: item.size_bytes,
+                        backup_path: None,
+                        status: "skipped_busy".to_string(),
+                        message: tr(
+                            "检测到进程或文件句柄占用，跳过到期自动清除",
+                            "Skipped expiry purge because a process or open handle is using it",
+                        )
+                        .to_string(),
+                    }, self.audit_log_path());
+                }
                 continue;
             }
             match self.purge_on_device(&item.id, reason, write_audit, Some(item.dev_id)) {
@@ -611,6 +821,25 @@ impl QuarantineStore {
     }
 }
 
+fn pick_restored_path(original: &Path) -> PathBuf {
+    let parent = original.parent().unwrap_or_else(|| Path::new(""));
+    let name = original
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "item".to_string());
+    let first = parent.join(format!("{name}.restored"));
+    if fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    for n in 2u32.. {
+        let candidate = parent.join(format!("{name}.restored-{n}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 // A build can recreate the destination between the occupancy check and rename.
 // Refuse replacement in the move itself where the OS provides that option.
 fn restore_move(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -678,17 +907,17 @@ mod volume_tests {
             (a.id.as_str(), key.as_str()),
             (b.id.as_str(), "wrong-volume"),
         ]);
-        assert!(store.restore_selected(&selected, false).is_err());
+        assert!(store.restore_selected_with_options(&selected, false, false).is_err());
         selected.remove(b.id.as_str());
         selected.insert(&b.id[..10], &key);
-        assert!(store.restore_selected(&selected, false).is_err());
+        assert!(store.restore_selected_with_options(&selected, false, false).is_err());
         assert!(a.payload_path.exists() && b.payload_path.exists());
 
         selected.remove(&b.id[..10]);
         selected.insert(&b.id, &key);
         let later = add("later");
         fs::write(&b.original_path, "new").unwrap();
-        let result = store.restore_selected(&selected, false).unwrap();
+        let result = store.restore_selected_with_options(&selected, false, false).unwrap();
         assert_eq!((result.restored_count, result.restored_bytes), (1, 4));
         assert_eq!(result.errors.len(), 1);
         assert_eq!(fs::read(&a.original_path).unwrap(), b"test");
@@ -719,7 +948,7 @@ mod volume_tests {
         let ids = [q.id.clone()];
         let key = volume_key(dir.path());
         let other = format!("{key}-other");
-        assert_eq!(store.purge_expired_on_volume(now, &other).purged_count, 0);
+        assert_eq!(store.purge_due(now, true, |item| volume_matches(&item.payload_path, &other)).purged_count, 0);
         assert_eq!(
             store
                 .purge_confirmed_expired_on_volume(now, &[], &key)

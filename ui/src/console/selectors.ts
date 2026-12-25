@@ -179,3 +179,11 @@ export function projectSuggestions(row: UsageGroup) {
 export function inSettingsDetail() {
   return ui.activeView === 'allowlist' || ui.activeView === 'archives';
 }
+
+export function canRunSmartClean(): boolean {
+  const sc = ui.smartClean;
+  if (ui.busyKey || !sc || sc.running || !ui.hostScan) return false;
+  return sc.candidates.tmp.some(t => sc.selectedTmp.has(t.path))
+    || sc.candidates.envs.some(e => sc.selectedEnvs.has(e.path))
+    || sc.candidates.caches.some(c => sc.selectedCaches.has(c.id));
+}

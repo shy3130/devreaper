@@ -3,8 +3,8 @@ import { render } from '../views/workspace.ts';
 
 let toastTimer: number | null = null;
 
-export function showToast(text: string, opts?: { isErr?: boolean; undoId?: string; duration?: number }) {
-  ui.toast = { text, isErr: opts?.isErr, undoId: opts?.undoId };
+export function showToast(text: string, opts?: { isErr?: boolean; undoId?: string; duration?: number; conflictRestoreId?: string }) {
+  ui.toast = { text, isErr: opts?.isErr, undoId: opts?.undoId, conflictRestoreId: opts?.conflictRestoreId };
   if (toastTimer !== null) {
     window.clearTimeout(toastTimer);
     toastTimer = null;

@@ -1,5 +1,6 @@
 import { icons } from '../icons.ts';
 import { esc, fmtBytes, retentionHours, tr } from '../console/format.ts';
+import { canRunSmartClean } from '../console/selectors.ts';
 import { ui } from '../console/store.ts';
 import { scopeLabel } from '../console/volume.ts';
 import { quarantineHint } from './confirmation.ts';
@@ -222,7 +223,7 @@ export function renderSmartCleanModal(): string {
         <div style="font-size:11px;color:var(--ink-3)">${esc(footHint)}</div>
         <div class="confirm-foot-right">
           ${sc.running ? '' : `<button class="btn" data-action="close-smart-clean">${esc(tr('取消', 'Cancel'))}</button>`}
-          <button class="btn btn-primary" ${sc.running || totalSelCount === 0 ? 'disabled' : ''} data-action="confirm-smart-clean">
+          <button class="btn btn-primary" ${canRunSmartClean() ? '' : 'disabled'} data-action="confirm-smart-clean">
             ${icons.clean(13)}
             <span>${esc(
               totalSelCount === 0

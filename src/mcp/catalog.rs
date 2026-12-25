@@ -1,6 +1,15 @@
 use super::MONITOR_URI;
 use serde_json::{Value, json};
 
+pub(super) fn is_known_tool(name: &str) -> bool {
+    if matches!(name, "get_live_state" | "pick_project_root") {
+        return true;
+    }
+    tool_definitions()
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|t| t["name"].as_str() == Some(name)))
+}
+
 pub(super) fn tool_definitions() -> Value {
     json!([
         {
@@ -85,12 +94,13 @@ pub(super) fn tool_definitions() -> Value {
         {
             "name": "restore_quarantine",
             "title": "Restore Quarantined Items",
-            "description": "Restore one item by id or selected items by full ID and reviewed volume. Occupied paths are skipped.",
+            "description": "Restore one item by id or selected items by full ID and reviewed volume. Occupied paths are skipped unless rename_on_conflict is true, which restores them beside the original as .restored.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "volume_key": { "type": "string", "description": "Limit this action to the reviewed volume from get_live_state." },
                     "id": { "type": "string" },
+                    "rename_on_conflict": { "type": "boolean", "default": false },
                     "items": {
                         "type": "array", "minItems": 1, "uniqueItems": true,
                         "items": {
@@ -368,11 +378,11 @@ pub(super) fn tool_definitions() -> Value {
         {
             "name": "quarantine_apply",
             "title": "Execute Previewed Plan into Reversible Quarantine",
-            "description": "Move previously previewed targets into reversible Quarantine using the confirm_token returned by preview_clean or archive_create. NEVER deletes permanently; call ONLY after explicit user confirmation.",
+            "description": "Move source directories in a stored preview into reversible Quarantine using its one-time confirm_token (returned by preview_clean, or by archive_create only for its reap preview). Unrelated to immediate archive creation. NEVER deletes permanently; call ONLY after explicit user confirmation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "confirm_token": { "type": "string", "description": "Token returned by preview_clean or archive_create" }
+                    "confirm_token": { "type": "string", "description": "One-time token from a stored quarantine preview (preview_clean, or archive_create reap preview); moves previewed source dirs to quarantine, unrelated to immediate archiving" }
                 },
                 "required": ["confirm_token"]
             }
@@ -406,7 +416,7 @@ pub(super) fn tool_definitions() -> Value {
         {
             "name": "archive_create",
             "title": "Archive Experiment Results Before Reaping",
-            "description": "Deterministically preserve small artifacts (<=5 MiB), top-20 file inventory, Git commit, and structured summary into an archive, optionally returning a confirm_token to quarantine the large source dirs.",
+            "description": "Deterministically preserve small artifacts (<=5 MiB), top-20 file inventory, Git commit, and structured summary into an archive immediately; with preview_reap=true it also returns a one-time confirm_token that moves the previewed source dirs to Quarantine via quarantine_apply (the token is a quarantine preview token, not related to creating the archive).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

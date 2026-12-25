@@ -8,16 +8,18 @@ import { selectedRestores, type EntryForm, type PendingAction, type RestoreBatch
 import { volumeArgs } from '../console/volume.ts';
 import { render } from '../views/workspace.ts';
 
-export async function runRestore(target: string | RestoreBatch) {
+export async function runRestore(target: string | RestoreBatch, renameOnConflict = false) {
   if (ui.busyKey) return;
   const items = typeof target === 'string' ? null : selectedRestores(target).map(({ id, volume_key }) => ({ id, volume_key }));
   if (items && !items.length) return;
   ui.busyKey = typeof target === 'string' ? `r:${target}` : 'r:batch';
   ui.pendingAction = null;
   render();
+  ui.restoreConflictId = null;
   try {
     const sc = await transport.callTool<{ ok?: boolean; message?: string }>('restore_quarantine', {
       ...(typeof target === 'string' ? { ...volumeArgs(target), id: target } : { items }),
+      ...(renameOnConflict ? { rename_on_conflict: true } : {}),
       locale: currentLang(),
     });
     showToast(sc?.message || tr('已原路还原', 'Restored to original path'), {
@@ -25,7 +27,20 @@ export async function runRestore(target: string | RestoreBatch) {
     });
     await afterMutationRefresh(Boolean(ui.hostScan));
   } catch (err) {
-    showToast(tr(`还原失败: ${String(err)}`, `Restore failed: ${String(err)}`), { isErr: true });
+    const detail = String(err);
+    const conflict = detail.includes('原路径已存在') || detail.includes('already exists');
+    if (conflict && typeof target === 'string') {
+      ui.restoreConflictId = target;
+      showToast(
+        tr(
+          '原路径已被占用，可改名还原为 .restored（不覆盖已有文件）',
+          'Original path is occupied. Restore as .restored without overwriting.',
+        ),
+        { isErr: true, duration: 12000, conflictRestoreId: target },
+      );
+    } else {
+      showToast(tr(`还原失败: ${detail}`, `Restore failed: ${detail}`), { isErr: true });
+    }
     if (items) await refreshNow(false);
   } finally {
     ui.busyKey = null;
@@ -34,6 +49,7 @@ export async function runRestore(target: string | RestoreBatch) {
 }
 
 export async function runPurgeQuarantine(id?: string, expectedIds?: string[]) {
+  if (ui.busyKey) return;
   const purgeAll = Boolean(expectedIds?.length);
   ui.busyKey = purgeAll ? 'pq:all' : `pq:${id ?? ''}`;
   ui.pendingAction = null;
@@ -63,7 +79,7 @@ export async function runPurgeQuarantine(id?: string, expectedIds?: string[]) {
 
 export async function runToggleProtect(kind: 'env' | 'tmp', target: string, action?: 'remove') {
   const cleanTarget = target.trim();
-  if (!cleanTarget) return;
+  if (ui.busyKey || !cleanTarget) return;
   ui.busyKey = `p:${cleanTarget}`;
   render();
   try {

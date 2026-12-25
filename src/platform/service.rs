@@ -1,11 +1,20 @@
+use crate::config::Config;
 #[cfg(not(target_os = "windows"))]
 use crate::config::home_dir;
-use crate::config::Config;
 use crate::domain::GuardStatus;
+use crate::platform::exec::run_bounded;
 use crate::platform::process::ProcessSnapshot;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+const SERVICE_CMD_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn run_service_cmd(cmd: &mut Command) -> std::io::Result<Output> {
+    run_bounded(cmd, SERVICE_CMD_TIMEOUT)
+        .ok_or_else(|| std::io::Error::other("service command timed out or failed to start"))
+}
 
 pub const LAUNCHD_LABEL: &str = "com.devreaper.guard";
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
@@ -118,21 +127,27 @@ pub fn install_guard_service() -> Result<PathBuf, String> {
 
     let uid = unsafe { libc::geteuid() };
     let domain = format!("gui/{uid}");
-    let _ = Command::new("launchctl")
-        .args(["bootout", &domain, &plist.to_string_lossy()])
-        .output();
+    let _ = run_service_cmd(Command::new("launchctl").args([
+        "bootout",
+        &domain,
+        &plist.to_string_lossy(),
+    ]));
 
-    let out = Command::new("launchctl")
-        .args(["bootstrap", &domain, &plist.to_string_lossy()])
-        .output()
-        .map_err(|e| format!("调用 launchctl 失败: {e}"))?;
+    let out = run_service_cmd(Command::new("launchctl").args([
+        "bootstrap",
+        &domain,
+        &plist.to_string_lossy(),
+    ]))
+    .map_err(|e| format!("调用 launchctl 失败: {e}"))?;
 
     if !out.status.success() {
         // 兼容旧版 macOS 回退到 load
-        let fallback = Command::new("launchctl")
-            .args(["load", "-w", &plist.to_string_lossy()])
-            .output()
-            .map_err(|e| format!("调用 launchctl load 失败: {e}"))?;
+        let fallback = run_service_cmd(Command::new("launchctl").args([
+            "load",
+            "-w",
+            &plist.to_string_lossy(),
+        ]))
+        .map_err(|e| format!("调用 launchctl load 失败: {e}"))?;
         if !fallback.status.success() {
             return Err(format!(
                 "启动后台守护失败: {}",
@@ -178,13 +193,14 @@ WantedBy=default.target
     );
     fs::write(&unit_path, unit).map_err(|e| format!("写入 systemd unit 失败: {e}"))?;
 
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .output();
-    let out = Command::new("systemctl")
-        .args(["--user", "enable", "--now", SYSTEMD_UNIT_NAME])
-        .output()
-        .map_err(|e| format!("调用 systemctl --user 失败: {e}"))?;
+    let _ = run_service_cmd(Command::new("systemctl").args(["--user", "daemon-reload"]));
+    let out = run_service_cmd(Command::new("systemctl").args([
+        "--user",
+        "enable",
+        "--now",
+        SYSTEMD_UNIT_NAME,
+    ]))
+    .map_err(|e| format!("调用 systemctl --user 失败: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "启动 systemd --user 守护失败: {}",
@@ -209,30 +225,26 @@ pub fn install_guard_service() -> Result<PathBuf, String> {
     fs::write(&launcher, script).map_err(|e| format!("写入守护启动脚本失败: {e}"))?;
 
     let tr_cmd = format!("\"{}\" guard run", exe.display());
-    let out = Command::new("schtasks")
-        .args([
-            "/Create",
-            "/TN",
-            WINDOWS_TASK_NAME,
-            "/TR",
-            &tr_cmd,
-            "/SC",
-            "ONLOGON",
-            "/RL",
-            "LIMITED",
-            "/F",
-        ])
-        .output()
-        .map_err(|e| format!("调用 schtasks 失败: {e}"))?;
+    let out = run_service_cmd(Command::new("schtasks").args([
+        "/Create",
+        "/TN",
+        WINDOWS_TASK_NAME,
+        "/TR",
+        &tr_cmd,
+        "/SC",
+        "ONLOGON",
+        "/RL",
+        "LIMITED",
+        "/F",
+    ]))
+    .map_err(|e| format!("调用 schtasks 失败: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "创建 Windows 计划任务失败: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let _ = Command::new("schtasks")
-        .args(["/Run", "/TN", WINDOWS_TASK_NAME])
-        .output();
+    let _ = run_service_cmd(Command::new("schtasks").args(["/Run", "/TN", WINDOWS_TASK_NAME]));
     Ok(launcher)
 }
 
@@ -243,12 +255,16 @@ pub fn uninstall_guard_service() -> Result<(), String> {
     let domain = format!("gui/{uid}");
 
     if plist.exists() {
-        let _ = Command::new("launchctl")
-            .args(["bootout", &domain, &plist.to_string_lossy()])
-            .output();
-        let _ = Command::new("launchctl")
-            .args(["unload", "-w", &plist.to_string_lossy()])
-            .output();
+        let _ = run_service_cmd(Command::new("launchctl").args([
+            "bootout",
+            &domain,
+            &plist.to_string_lossy(),
+        ]));
+        let _ = run_service_cmd(Command::new("launchctl").args([
+            "unload",
+            "-w",
+            &plist.to_string_lossy(),
+        ]));
         fs::remove_file(&plist).map_err(|e| format!("移除 plist 失败: {e}"))?;
     }
     Ok(())
@@ -257,26 +273,24 @@ pub fn uninstall_guard_service() -> Result<(), String> {
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 pub fn uninstall_guard_service() -> Result<(), String> {
     let unit_path = plist_path();
-    let _ = Command::new("systemctl")
-        .args(["--user", "disable", "--now", SYSTEMD_UNIT_NAME])
-        .output();
+    let _ = run_service_cmd(Command::new("systemctl").args([
+        "--user",
+        "disable",
+        "--now",
+        SYSTEMD_UNIT_NAME,
+    ]));
     if unit_path.exists() {
         fs::remove_file(&unit_path).map_err(|e| format!("移除 systemd unit 失败: {e}"))?;
     }
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .output();
+    let _ = run_service_cmd(Command::new("systemctl").args(["--user", "daemon-reload"]));
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 pub fn uninstall_guard_service() -> Result<(), String> {
-    let _ = Command::new("schtasks")
-        .args(["/End", "/TN", WINDOWS_TASK_NAME])
-        .output();
-    let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])
-        .output();
+    let _ = run_service_cmd(Command::new("schtasks").args(["/End", "/TN", WINDOWS_TASK_NAME]));
+    let _ =
+        run_service_cmd(Command::new("schtasks").args(["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"]));
     let launcher = plist_path();
     if launcher.exists() {
         let _ = fs::remove_file(&launcher);

@@ -19,6 +19,10 @@ impl McpServer {
             if items.is_empty() || args.get("id").is_some() || args.get("volume_key").is_some() {
                 return invalid();
             }
+            let rename_on_conflict = args
+                .get("rename_on_conflict")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut selected = HashMap::new();
             for item in items {
                 let (Some(id), Some(volume)) = (item["id"].as_str(), item["volume_key"].as_str())
@@ -29,7 +33,10 @@ impl McpServer {
                     return invalid();
                 }
             }
-            let sum = match self.quarantine_store.restore_selected(&selected, true) {
+            let sum = match self
+                .quarantine_store
+                .restore_selected_with_options(&selected, true, rename_on_conflict)
+            {
                 Ok(sum) => sum,
                 Err(e) => return app_err(&e),
             };
@@ -66,22 +73,34 @@ impl McpServer {
         if wrong_volume(args, &item.payload_path) {
             return volume_error();
         }
-        match self.quarantine_store.restore_item_on_volume(
+        let rename_on_conflict = args
+            .get("rename_on_conflict")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        match self.quarantine_store.restore_item_with_options(
             &item.id,
             true,
             args["volume_key"].as_str(),
+            rename_on_conflict,
         ) {
             Ok(restored) => {
+                let same_place = restored.original_path == item.original_path;
                 let msg = if is_zh() {
-                    format!(
-                        "已原路还原 {} ({})",
-                        restored.name,
-                        format_bytes(restored.size_bytes)
-                    )
+                    if same_place {
+                        format!("已原路还原 {} ({})", restored.name, format_bytes(restored.size_bytes))
+                    } else {
+                        format!(
+                            "原路径已占用，已改名还原到 {} ({})",
+                            restored.original_path.display(),
+                            format_bytes(restored.size_bytes)
+                        )
+                    }
+                } else if same_place {
+                    format!("Restored {} ({}) to original path", restored.name, format_bytes(restored.size_bytes))
                 } else {
                     format!(
-                        "Restored {} ({}) to original path",
-                        restored.name,
+                        "Original path occupied; restored as {} ({})",
+                        restored.original_path.display(),
                         format_bytes(restored.size_bytes)
                     )
                 };

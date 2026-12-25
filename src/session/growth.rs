@@ -127,11 +127,18 @@ pub(super) fn finish(ledger: &mut SessionLedger, store: &SessionStore, snap: &Pr
     // Events hold the hook lock, commands never do. The first finisher sees
     // the other pending call. The last sees its completion timestamp.
     let others: Vec<_> = store
-        .list_all()
+        .list_recent(50, Duration::from_millis(10))
         .into_iter()
         .filter(|s| s.conversation_id != ledger.conversation_id)
         .collect();
     let now = Utc::now();
+    // 顺手清理已不存在且陈旧的 temps/envs（不误删仍存在的）
+    ledger.temps.retain(|t| {
+        t.exists || now - t.last_seen_at < chrono::Duration::days(7) || t.path.exists()
+    });
+    ledger.envs.retain(|e| {
+        e.exists || now - e.last_used_at < chrono::Duration::days(7) || e.path.exists()
+    });
     let deadline = Instant::now() + MEASURE_BUDGET;
     for b in &snap.before {
         let path = &b.path;
@@ -180,5 +187,13 @@ pub(super) fn finish(ledger: &mut SessionLedger, store: &SessionStore, snap: &Pr
         } else {
             record.skipped += 1;
         }
+    }
+    // growth 历史有界：保留近 24 小时且最多 200 条（超出时丢弃最旧的）
+    let retention_cutoff = now - chrono::Duration::hours(24);
+    ledger.growth.retain(|g| g.finished_at >= retention_cutoff);
+    if ledger.growth.len() > 200 {
+        ledger.growth.sort_by_key(|g| g.finished_at);
+        let drop = ledger.growth.len() - 200;
+        ledger.growth.drain(..drop);
     }
 }
