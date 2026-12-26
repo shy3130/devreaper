@@ -86,7 +86,7 @@ Use the second column with `--target`. Run `devreaper setup --dry-run --json` to
 - **Cursor** tracks session start, shell execution and file edits. Sync an older setup again to include `sessionStart`. **Grok Build** filters duplicate events from compatible Claude Code and Cursor hooks.
 - **OpenCode** uses a server plugin for V2 or V1 with `server()`. V2 associates a workspace on the first prompt or tool call.
 - **Pi Desktop** loads a worker for local sessions. Pi Roam shares the plugin across profiles. After an upgrade from an older desktop version, run `devreaper setup --target pi` and reopen Pi. In Pi CLI, restart or use `/reload`.
-- **DeepSeek Harness** loads the plugin through each profile's `cordis.patch.yml`. Launch it once so a profile under `~/.dsh/profiles/` contains `cordis.yml` or `cordis.patch.yml`. Then sync and restart. Sync again after adding profiles.
+- **DeepSeek Harness** loads the plugin through each profile's `cordis.patch.yml`. Launch it once so a profile under `~/.dsh/profiles/` contains `cordis.yml` or `cordis.patch.yml`. Then sync and restart. Sync again after adding profiles. Sync and uninstall preserve separate settings that DSH appends before the DevReaper end comment. If a registration is duplicated or the script path or markers change, run `devreaper setup --target dsh --hooks --dry-run` to identify the affected file.
 
 An absolute `CODEX_HOME` overrides the Codex **hooks** directory. Check the Skill and MCP paths separately. Grok Build and DeepSeek Harness support `GROK_HOME` and `DSH_HOME`. Muse Code and OpenCode use `XDG_CONFIG_HOME` when set.
 

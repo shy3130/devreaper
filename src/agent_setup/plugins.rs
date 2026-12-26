@@ -113,51 +113,101 @@ fn targets(home: &Path, agent: &str, pi_app: bool) -> Vec<Target> {
     files
 }
 
-// Cordis composes a top-level list of patches. Edit only our exact block:
-// other entries can contain credentials, YAML tags, anchors and comments.
+fn is_cordis_item(line: &str) -> bool {
+    line.starts_with("- ") || line == "-"
+}
+
+// DSH can append settings just before our closing comment. A new top-level
+// item belongs to the profile. Indented fields before it would instead be
+// part of our registration, even if the closing comment comes first.
+fn only_cordis_siblings(before_end: &str, after_end: &str) -> bool {
+    let mut sibling = false;
+    for line in before_end.lines().chain(after_end.lines()) {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if is_cordis_item(line) {
+            sibling = true;
+        } else if !sibling || !line.starts_with(' ') {
+            return false;
+        }
+    }
+    true
+}
+
+// Only the exact registration and two marker lines are ours. Preserve
+// every other byte, including credentials, YAML tags, anchors and comments.
 fn patch(source: &str, path: &Path, uninstall: bool) -> Result<String, String> {
-    let newline = if source.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
+    let script = path.to_string_lossy();
+    let quoted = json!(script).to_string();
+    let entry = format!("- insert:\n    - id: {DSH_ID}\n      name: {quoted}\n");
+    let has_tracking = |text: &str| {
+        text.contains(DSH_BEGIN)
+            || text.contains(DSH_END)
+            || text.contains(DSH_ID)
+            || text.contains(&quoted)
+            || text.contains(script.as_ref())
     };
-    let path = json!(path.to_string_lossy());
-    let entry = format!("- insert:\n    - id: {DSH_ID}\n      name: {path}\n{DSH_END}\n")
-        .replace('\n', newline);
     let conflict = || {
         msg(
-            "DSH 配置有冲突，已保留原文件",
-            "Conflicting DSH patch, original file preserved",
+            "DSH 中的 DevReaper 注册项或标记重复或已更改，已保留原文件",
+            "Duplicate or modified DevReaper registration or markers in DSH. Original file preserved.",
         )
     };
-    if let Some(start) = source.find(DSH_BEGIN) {
-        let (prefix, rest) = source.split_at(start);
+    if let Some((prefix, rest)) = source.split_once(DSH_BEGIN) {
         if !prefix.is_empty() && !prefix.ends_with('\n') {
             return Err(conflict());
         }
-        let (header, rest) = rest.split_once(newline).ok_or_else(conflict)?;
-        let suffix = rest.strip_prefix(&entry).ok_or_else(conflict)?;
-        if prefix.contains(DSH_ID) || suffix.contains(DSH_ID) || suffix.contains(DSH_BEGIN) {
+        let (header, rest) = rest.split_once('\n').ok_or_else(conflict)?;
+        let newline = if header.ends_with('\r') { "\r\n" } else { "\n" };
+        let flag = header.trim_end_matches('\r');
+        let rest = rest
+            .strip_prefix(&entry.replace('\n', newline))
+            .ok_or_else(conflict)?;
+        let (added, end) = rest.split_once(DSH_END).ok_or_else(conflict)?;
+        let suffix = match end {
+            "" => "",
+            _ => end
+                .strip_prefix("\r\n")
+                .or_else(|| end.strip_prefix('\n'))
+                .ok_or_else(conflict)?,
+        };
+        if !matches!(flag, "" | " (empty list)" | " (no newline)")
+            || (!added.is_empty() && !added.ends_with('\n'))
+            || [prefix, added, suffix].into_iter().any(has_tracking)
+            || !only_cordis_siblings(added, suffix)
+        {
             return Err(conflict());
         }
         if !uninstall {
             return Ok(source.into());
         }
-        let original = match header.strip_prefix(DSH_BEGIN) {
-            Some("") => prefix.to_owned(),
-            Some(" (empty list)") if suffix.trim().is_empty() => format!("{prefix}[]{newline}"),
-            Some(" (empty list)" | " (no newline)") if !suffix.is_empty() => prefix.to_owned(),
-            Some(" (no newline)") => prefix.strip_suffix(newline).ok_or_else(conflict)?.into(),
-            _ => return Err(conflict()),
-        };
-        return Ok(original + suffix);
+        let mut original = prefix.to_owned() + added + suffix;
+        if flag == " (empty list)" && !original.lines().any(is_cordis_item) {
+            if !original.is_empty() && !original.ends_with('\n') {
+                original.push_str(newline);
+            }
+            original.push_str("[]");
+            original.push_str(newline);
+        } else if flag == " (no newline)" && added.is_empty() && suffix.is_empty() {
+            original = prefix
+                .strip_suffix(newline)
+                .ok_or_else(conflict)?
+                .to_owned();
+        }
+        return Ok(original);
     }
-    if source.contains(DSH_ID) || source.contains(DSH_END) || source.contains(&path.to_string()) {
+    if has_tracking(source) {
         return Err(conflict());
     }
     if uninstall {
         return Ok(source.into());
     }
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut base = source.to_owned();
     let mut flag = "";
     let mut lines = source
@@ -167,17 +217,21 @@ fn patch(source: &str, path: &Path, uninstall: bool) -> Result<String, String> {
         if first == "[]" && lines.next().is_none() && source.trim_end().ends_with("[]") {
             base.truncate(source.trim_end().len() - 2);
             flag = " (empty list)";
-        } else if !(first.starts_with("- ") || first == "-")
-            || source.lines().any(|s| s.trim() == "...")
-        {
-            return Err(conflict());
+        } else if !is_cordis_item(first) || source.lines().any(|s| s.trim() == "...") {
+            return Err(msg(
+                "DSH 配置不是受支持的补丁列表，已保留原文件",
+                "Unsupported DSH patch list. Original file preserved.",
+            ));
         }
     }
     if !base.is_empty() && !base.ends_with('\n') {
         base.push_str(newline);
         flag = " (no newline)";
     }
-    Ok(format!("{base}{DSH_BEGIN}{flag}{newline}{entry}"))
+    let entry = entry.replace('\n', newline);
+    Ok(format!(
+        "{base}{DSH_BEGIN}{flag}{newline}{entry}{DSH_END}{newline}"
+    ))
 }
 
 impl Target {
@@ -219,7 +273,8 @@ impl Target {
                 }
                 if uninstall { String::new() } else { (*content).into() }
             }
-            Source::Cordis(path) => patch(old, path, uninstall)?,
+            Source::Cordis(path) => patch(old, path, uninstall)
+                .map_err(|err| format!("{err} ({})", shorten_home(&self.path)))?,
         };
         Ok((next != old).then_some(next))
     }
@@ -410,5 +465,78 @@ mod tests {
             assert!(!restored.contains("[]") && !restored.contains("test- id:"));
         }
         assert!(patch("other: 1", path, false).is_err());
+    }
+
+    #[test]
+    fn cordis_keeps_other_settings_inserted_before_the_end_marker() {
+        let script = Path::new("/devreaper/tracking.mjs");
+        let later = concat!(
+            "# DSH settings\n- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: 2\n\n",
+            "- insert:\n    - id: other\n      config: !!js ctx.example\n",
+        );
+        for (original, prefix, nl) in [
+            ("", "", "\n"),
+            ("# header\n[]\n", "# header\n", "\n"),
+            ("- id: first", "- id: first\n", "\n"),
+            ("- id: first\r\n", "- id: first\r\n", "\r\n"),
+        ] {
+            let installed = patch(original, script, false).unwrap();
+            let added = later.replace('\n', nl);
+            let edited = installed.replace(DSH_END, &format!("{added}{DSH_END}"));
+            for tail in ["", "- id: last"] {
+                let current = format!("{edited}{tail}");
+                assert_eq!(patch(&current, script, false).unwrap(), current);
+                let removed = patch(&current, script, true).unwrap();
+                assert_eq!(removed, format!("{prefix}{added}{tail}"));
+                let reinstalled = patch(&removed, script, false).unwrap();
+                assert_eq!(reinstalled.matches(DSH_ID).count(), 1);
+                assert_eq!(patch(&reinstalled, script, true).unwrap(), removed);
+            }
+        }
+    }
+
+    #[test]
+    fn cordis_restores_an_empty_list_only_when_no_other_entry_remains() {
+        let script = Path::new("/devreaper/tracking.mjs");
+        let installed = patch("[]\n", script, false).unwrap();
+        let edited = installed
+            .trim_end()
+            .replace(DSH_END, &format!("# keep\n{DSH_END}"));
+        assert_eq!(patch(&edited, script, false).unwrap(), edited);
+        assert_eq!(patch(&edited, script, true).unwrap(), "# keep\n[]\n");
+        let prepended = format!("- id: earlier\n{edited}");
+        assert_eq!(
+            patch(&prepended, script, true).unwrap(),
+            "- id: earlier\n# keep\n"
+        );
+    }
+
+    #[test]
+    fn cordis_rejects_ambiguous_edits_even_when_another_setting_follows() {
+        let script = Path::new("/devreaper/tracking.mjs");
+        let installed = patch("", script, false).unwrap();
+        let edited = installed.replace(DSH_END, &format!("- id: other\n{DSH_END}"));
+        for unsafe_patch in [
+            edited.replace("tracking.mjs", "different.mjs"),
+            edited.replace(DSH_ID, "other-id"),
+            edited.replace("- id: other", "  config: changed\n- id: other"),
+            edited.replace("- id: other", "    - id: nested\n- id: other"),
+            edited.replace("- id: other", "- id: devreaper-tracking"),
+            edited.replace(DSH_BEGIN, "# BEGIN DevReaper tracking (unknown)"),
+            edited.replace(DSH_END, ""),
+            edited.replace(DSH_END, "  # END DevReaper tracking"),
+            format!("{edited}{DSH_END}\n"),
+            format!("{edited}{DSH_BEGIN}\n"),
+            format!("{edited}- id: duplicate\n  name: \"/devreaper/tracking.mjs\"\n"),
+            format!("{edited}- id: duplicate\n  name: /devreaper/tracking.mjs\n"),
+            format!("{installed}  config: modified\n"),
+        ] {
+            for remove in [false, true] {
+                assert!(
+                    patch(&unsafe_patch, script, remove).is_err(),
+                    "{unsafe_patch}"
+                );
+            }
+        }
     }
 }

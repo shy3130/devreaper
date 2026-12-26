@@ -86,7 +86,7 @@ codex plugin add devreaper@devreaper-local
 - **Cursor** 追踪会话开始、命令执行和文件编辑。旧版接入可以重新同步，补上 `sessionStart`。**Grok Build** 会过滤来自 Claude Code 和 Cursor 兼容钩子的重复事件。
 - **OpenCode** 使用服务端插件，支持 V2 和提供 `server()` 入口的 V1。V2 在首次提问或调用工具时关联工作目录。
 - **Pi 桌面版** 为本机会话加载插件。Pi Roam 的多个配置共享同一份插件。从旧版升级后，运行 `devreaper setup --target pi` 并重新打开 Pi。命令行版重启或执行 `/reload` 即可。
-- **DeepSeek Harness** 通过各配置的 `cordis.patch.yml` 加载插件。请先启动一次客户端，确认 `~/.dsh/profiles/` 下对应配置目录里已有 `cordis.yml` 或 `cordis.patch.yml`，再同步并重启。新增配置后请重新同步。
+- **DeepSeek Harness** 通过各配置的 `cordis.patch.yml` 加载插件。请先启动一次客户端，确认 `~/.dsh/profiles/` 下对应配置目录里已有 `cordis.yml` 或 `cordis.patch.yml`，再同步并重启。新增配置后请重新同步。即使 DSH 把其他独立设置追加到 DevReaper 的结束注释之前，同步和卸载也会保留这些设置。若注册项重复或脚本路径、标记被改动，可用 `devreaper setup --target dsh --hooks --dry-run` 查看受影响的文件。
 
 如果 `CODEX_HOME` 是绝对路径，Codex 的**钩子**会写入该目录。Skill 和 MCP 请分别核对路径。Grok Build 和 DeepSeek Harness 支持 `GROK_HOME` 和 `DSH_HOME`。Muse Code 和 OpenCode 会使用已设置的 `XDG_CONFIG_HOME`。
 

@@ -70,6 +70,17 @@ fn tracking_status_requires_the_plugin_and_all_active_profile_registrations() {
         plugins::setup(home, id, &binary, false, false);
         assert!(check().hook_configured);
         if id == "dsh" {
+            let edited = fs::read_to_string(&profile).unwrap().replace(
+                "# END DevReaper tracking",
+                "- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: 2\n\n# END DevReaper tracking",
+            );
+            fs::write(&profile, &edited).unwrap();
+            assert!(check().hook_configured);
+            for dry_run in [true, false] {
+                let changes = plugins::setup(home, id, &binary, dry_run, false);
+                assert!(changes.iter().all(|c| c.status == "unchanged"));
+                assert_eq!(fs::read_to_string(&profile).unwrap(), edited);
+            }
             fs::write(&profile, "[]\n").unwrap();
             assert!(!check().hook_configured);
         }
