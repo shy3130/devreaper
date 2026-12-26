@@ -402,7 +402,7 @@ fn tui_renders_all_tabs_and_modals_without_panic() {
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect();
-                for label in ["GiB Vault", "1 running", "Limit ", "1-5/Click"] {
+                for label in ["GiB Vault", "1 running", "Limit ", "1-6/Click"] {
                     assert!(text.contains(label), "Missing English overview label {label}");
                 }
             }
@@ -435,6 +435,7 @@ fn tui_renders_all_tabs_and_modals_without_panic() {
             (Tab::Temp, true, "Esc"),
             (Tab::Caches, false, "Enter/c"),
             (Tab::Guard, false, "c/P"),
+            (Tab::Ports, false, "/"),
             (Tab::Overview, false, "[c]"),
         ] {
             state.tab = tab;

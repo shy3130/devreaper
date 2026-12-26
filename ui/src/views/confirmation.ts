@@ -91,7 +91,28 @@ export function renderConfirmModal(): string {
   let leftFoot = '';
   let rightFoot = '';
 
-  if (act.kind === 'quarantine-tmp') {
+  if (act.kind === 'stop-port') {
+    const { listener, ports, shared_ports } = act.preview;
+    const list = (items: number[]) => items.map(p => ':' + p).join(', ');
+    tone = 'danger';
+    iconHtml = icons.stopCircle();
+    title = tr(`停止监听 :${listener.port} 的进程？`, `Stop the process listening on :${listener.port}?`);
+    targetName = listener.process ?? '';
+    targetSize = `PID ${listener.pid}`;
+    targetPath = listener.cwd ?? '';
+    descHtml = esc(tr(
+      `将请求这个进程退出，正在处理的请求可能中断。受影响的端口有 ${list(ports)}。`,
+      `This requests a process shutdown and may interrupt active requests on ${list(ports)}.`,
+    ));
+    if (shared_ports.length) descHtml += `<br><strong>${esc(tr(
+      `${list(shared_ports)} 还有其他进程在监听，停止后可能仍被占用。`,
+      `Other processes also listen on ${list(shared_ports)}. These ports may remain in use.`,
+    ))}</strong>`;
+    rightFoot = `
+      <button type="button" class="btn" data-action="cancel-pending">${tr('取消', 'Cancel')}</button>
+      <button type="button" class="btn btn-danger" ${isBusy ? 'disabled' : ''} data-action="confirm-stop-port">
+        ${tr('确认停止', 'Confirm stop')}</button>`;
+  } else if (act.kind === 'quarantine-tmp') {
     title = tr(`移入 ${rh}h 隔离仓`, `Move to ${rh}h Quarantine`);
     targetName = act.name;
     targetSize = fmtBytes(act.sizeBytes);

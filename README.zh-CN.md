@@ -93,10 +93,13 @@ devreaper setup --dry-run                                # 预览本机已检测
 devreaper setup                                          # 一键接入（或用 --target codex/claude/cursor 指定客户端）
 devreaper                                                # 打开全屏终端界面（TUI）
 devreaper ui                                             # 打开内置网页控制台（GUI，监听 127.0.0.1）
+devreaper ports                                          # 查看本机 TCP 监听端口、进程和工作目录
 devreaper task run --name trial -- python3 experiment.py # 手动托管长任务：自动归档小成果，隔离临时文件
 ```
 
 > 接入后重启/新建 Agent 会话即可直接在对话里使用 DevReaper。网页控制台登录链接含本机访问凭据，请勿分享；再次执行 `devreaper ui` 自动复用已有实例，按 `Ctrl+C` 停止。
+
+**不知道 Agent 把服务开在哪个端口？** 网页按 `P` 打开「监听端口」，在终端界面按 `6`。按 `/` 搜索项目名、目录、进程或端口。也可以在仓库根目录运行 [`devreaper ports --workspace .`](docs/usage.zh-CN.md#查看项目端口)。
 
 ## 系统架构
 
@@ -111,7 +114,7 @@ devreaper task run --name trial -- python3 experiment.py # 手动托管长任务
 
 ## 终端界面（TUI）
 
-运行 `devreaper` 打开全屏终端界面，支持鼠标与键盘操作：按 `d` 切换磁盘，`1`–`5` 切换概览、环境、临时目录、缓存与隔离仓，`?` 查看帮助，`L` 切换语言，`q` 退出。
+运行 `devreaper` 打开全屏终端界面，支持鼠标与键盘操作：按 `d` 切换磁盘，`1`–`6` 切换概览、环境、临时目录、缓存、隔离仓与端口，`?` 查看帮助，`L` 切换语言，`q` 退出。
 
 <img src="docs/images/tui-overview-zh.png" width="100%" alt="终端概览已选中最左侧的全部磁盘，右侧依次是 Main 和 Work SSD。合计可用 796.25 GiB，预计可释放 12.50 GiB。">
 

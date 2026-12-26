@@ -3,6 +3,7 @@ pub mod envs;
 pub mod guard;
 pub mod modals;
 pub mod overview;
+mod ports;
 pub mod temp;
 
 use crate::domain::format_bytes;
@@ -195,6 +196,7 @@ pub fn render_app(f: &mut Frame, state: &mut AppState) {
         Tab::Temp => temp::render(f, canvas, state),
         Tab::Caches => caches::render(f, canvas, state),
         Tab::Guard => guard::render(f, canvas, state),
+        Tab::Ports => ports::render(f, canvas, state),
     }
 
     render_slim_dock(f, rows[3], state);
@@ -202,6 +204,9 @@ pub fn render_app(f: &mut Frame, state: &mut AppState) {
     if let Some(modal) = &state.modal {
         let all = state.all_disks_selected();
         match modal {
+            ModalState::ConfirmStopPort(plan) => {
+                modals::render_confirm_stop_port(f, area, plan, &mut state.hits)
+            }
             ModalState::ConfirmClean { plan, devices } => {
                 let volumes = if all {
                     state.live_disks.as_slice()
@@ -257,7 +262,7 @@ pub fn render_app(f: &mut Frame, state: &mut AppState) {
     }
 }
 
-/// 1 行无框现代顶栏：零边框冗余，兼顾 5 大工作区药丸切换、实时磁盘状态与语言/帮助微按钮
+/// 1 行无框现代顶栏：零边框冗余，兼顾工作区切换、实时磁盘状态与语言/帮助微按钮
 fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
     f.render_widget(
         Block::default().style(Style::default().bg(Theme::BG_SIDEBAR)),
@@ -276,9 +281,7 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
         Theme::PURPLE
     };
 
-    let compact_tabs = area.width < 104;
-    let brand = " ❖ DevReaper ";
-    let mut x = area.x + UnicodeWidthStr::width(brand) as u16 + 1;
+    let compact_tabs = area.width < 114;
     let mut left_spans = vec![
         Span::raw(" "),
         Span::styled(
@@ -303,6 +306,10 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
         Span::raw("  "),
     ];
 
+    if area.width < 94 {
+        left_spans.truncate(3);
+    }
+    let mut x = area.x + left_spans.iter().map(Span::width).sum::<usize>() as u16;
     for tab in Tab::ALL {
         let short_name = if compact_tabs && is_zh() {
             match tab {
@@ -311,7 +318,10 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
                 Tab::Temp => "临时",
                 Tab::Caches => "缓存",
                 Tab::Guard => "守卫",
+                Tab::Ports => "端口",
             }
+        } else if compact_tabs && tab == Tab::Overview {
+            "Home"
         } else {
             tab.title()
         };
@@ -589,7 +599,7 @@ fn render_slim_dock(f: &mut Frame, area: Rect, state: &mut AppState) {
                     _ => {}
                 }
                 hints.extend([
-                    (tr("1-5/点击", "1-5/Click"), tr("切页", "Tabs")),
+                    (tr("1-6/点击", "1-6/Click"), tr("切页", "Tabs")),
                     ("r", tr("刷新", "Rescan")),
                     ("t", tr("60s重扫", "Auto 60s")),
                     ("L", tr("中/En", "Lang")),
@@ -638,6 +648,18 @@ fn render_slim_dock(f: &mut Frame, area: Rect, state: &mut AppState) {
                     hints.push(("o", tr("定位", "Reveal")));
                 }
                 hints.extend([("r", tr("刷新", "Rescan")), ("q", tr("退出", "Quit"))]);
+                hints
+            }
+            Tab::Ports => {
+                let mut hints = vec![("↑↓", tr("选择", "Select")), ("/", tr("搜索", "Search"))];
+                if state.ports.selected().is_some_and(|row| row.stop_started_at.is_some()) {
+                    hints.push(("s", tr("停止进程", "Stop process")));
+                }
+                hints.extend([
+                    ("r", tr("刷新端口", "Refresh ports")),
+                    ("o", tr("定位目录", "Reveal folder")),
+                    ("q", tr("退出", "Quit")),
+                ]);
                 hints
             }
             Tab::Guard => {

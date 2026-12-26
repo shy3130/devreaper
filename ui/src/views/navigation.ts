@@ -73,6 +73,8 @@ export function navigation(st: LiveState, scan: HostScanView | null, estimate: n
       value: scan ? estimate : undefined, title: tr('预计可清理空间', 'Estimated reclaimable space') },
     sessions: { icon: icons.folderOpen(14), label: tr('项目空间', 'Project space'), short: tr('项目', 'Projects'),
       value: usageProjectCount(st), title: tr('已记录空间变化的项目数', 'Projects with disk usage or growth') },
+    ports: { icon: icons.ports(14), label: tr('监听端口', 'Ports'), short: tr('端口', 'Ports'),
+      title: tr('查看本机正在监听的 TCP 端口 (P)', 'View local TCP listeners (P)') },
     envs: { icon: icons.box(14), label: tr('环境与构建', 'Envs & Builds'), short: tr('环境', 'Envs'),
       value: scan?.env_total_bytes, title: tr('环境与构建实际占用', 'Environment and build size on disk') },
     tmp: { icon: icons.folder(14), label: tr('临时目录', 'Temp'), short: tr('临时', 'Temp'),

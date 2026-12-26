@@ -128,7 +128,7 @@ export function onKeyDown(ev: KeyboardEvent) {
     return;
   }
 
-  const shortcut = ev.key === ',' ? 'settings' : shortcutViews[Number(ev.key) - 1];
+  const shortcut = ev.key.toLowerCase() === 'p' ? 'ports' : ev.key === ',' ? 'settings' : shortcutViews[Number(ev.key) - 1];
   if (shortcut) {
     ev.preventDefault();
     switchView(shortcut);

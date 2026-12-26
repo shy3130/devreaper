@@ -3,6 +3,7 @@ import {
   sendOrCopyAgentPrompt,
 } from '../actions/agents.ts';
 import { openUsage, setFilter, switchProjectTab, switchView } from '../actions/navigation.ts';
+import { askStopPort, confirmStopPort } from '../actions/ports.ts';
 import {
   pickProjectRoot, runManageProjectRoot, runSetLanguage, runToggleGuard, runUpdateConfig,
   setRootDraft, submitProjectRootDraft,
@@ -184,6 +185,12 @@ export function onClick(ev: MouseEvent) {
       if (ui.busyKey === 'entry') return;
       ui.pendingAction = null;
       render();
+    } else if (action === 'ask-stop-port') {
+      void askStopPort(Number(actionEl.dataset.pid), Number(actionEl.dataset.port), Number(actionEl.dataset.started));
+    } else if (action === 'confirm-stop-port') {
+      void confirmStopPort();
+    } else if (action === 'copy-address' && actionEl.dataset.address) {
+      void copyText(actionEl.dataset.address, 'address');
     } else if (action === 'copy-path' && actionEl.dataset.path) {
       void copyText(actionEl.dataset.path, 'path');
     } else if (action === 'guard-install') {

@@ -5,6 +5,7 @@ mod host_scan;
 mod live;
 mod model_actions;
 mod model_scan;
+mod ports;
 mod quarantine;
 mod settings;
 
@@ -54,7 +55,9 @@ pub struct McpServer {
     shared_caches: Arc<SharedCaches>,
     resources: Arc<Mutex<ResourceMonitor>>,
     monitor_scan: Option<MonitorScan>,
+    panel_tools: Option<Vec<Value>>,
     pending_plans: HashMap<String, CleanPlan>,
+    pending_stop: Option<(String, crate::scanner::ports::StopPlan)>,
     plan_seq: u64,
 }
 
@@ -68,7 +71,9 @@ impl McpServer {
             shared_caches: Arc::new(SharedCaches::default()),
             resources: Arc::default(),
             monitor_scan: None,
+            panel_tools: None,
             pending_plans: HashMap::new(),
+            pending_stop: None,
             plan_seq: 0,
         }
     }
@@ -134,12 +139,19 @@ impl McpServer {
                         }
                     }
                 });
-                if let Some(msg) = crate::task::agent_guidance(&Config::load()) {
+                if self.panel_tools.is_some() {
+                    response["result"]["capabilities"] = json!({ "tools": {}, "resources": {} });
+                    response["result"]["serverInfo"]["name"] = json!("devreaper-panel");
+                    response["result"]["serverInfo"]["title"] = json!("DevReaper");
+                } else if let Some(msg) = crate::task::agent_guidance(&Config::load()) {
                     response["result"]["instructions"] = msg.into();
                 }
                 response
             }
             "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "resources/templates/list" => json!({
+                "jsonrpc": "2.0", "id": id, "result": { "resourceTemplates": [] }
+            }),
             "resources/list" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -188,7 +200,10 @@ impl McpServer {
             "tools/list" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": { "tools": tool_definitions() }
+                "result": { "tools": match &self.panel_tools {
+                    Some(tools) => json!(tools),
+                    None => tool_definitions(),
+                } }
             }),
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -196,15 +211,21 @@ impl McpServer {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let result = self.call_tool(name, &args);
+                let result = if self.panel_tools.as_ref().is_some_and(|tools| {
+                    !tools.iter().any(|tool| tool["name"] == name)
+                }) {
+                    app_err("Unknown panel tool")
+                } else {
+                    self.call_tool(name, &args)
+                };
                 json!({ "jsonrpc": "2.0", "id": id, "result": result })
             }
-            "prompts/list" => json!({
+            "prompts/list" if self.panel_tools.is_none() => json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": { "prompts": prompt_definitions() }
             }),
-            "prompts/get" => {
+            "prompts/get" if self.panel_tools.is_none() => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params
                     .get("arguments")
@@ -269,9 +290,12 @@ impl McpServer {
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .map(PathBuf::from);
-                let live = self
-                    .live_reader()
-                    .build(cfg, ws_filter.as_deref(), true, true, false);
+                let options = live::LiveOptions {
+                    include_sessions: true,
+                    fresh: true,
+                    ..Default::default()
+                };
+                let live = self.live_reader().build(cfg, ws_filter.as_deref(), options);
                 let summary = format_live_text_summary(&live);
                 json!({
                     "content": [{ "type": "text", "text": summary }],
@@ -289,6 +313,7 @@ impl McpServer {
             "archive_create" => self.tool_model_archive_create(args),
             "clean_cache_safe" => self.tool_model_clean_cache_safe(args),
             // App-only UI RPCs
+            "stop_project_port" => self.tool_stop_project_port(args).unwrap_or_else(|e| app_err(&e)),
             "get_host_scan" => {
                 if args.get("prefer_snapshot") == Some(&Value::Bool(true))
                     && let Some(previous) = &self.monitor_scan
@@ -351,7 +376,16 @@ pub fn load_monitor_html() -> String {
 
 /// 运行 stdio JSON-RPC 2.0 MCP 服务器（直到 stdin EOF）
 pub fn run_stdio_server() -> Result<(), String> {
+    serve_stdio(McpServer::default_server())
+}
+
+pub(crate) fn run_panel_server() -> Result<(), String> {
     let mut server = McpServer::default_server();
+    server.panel_tools = Some(catalog::panel_tools());
+    serve_stdio(server)
+}
+
+fn serve_stdio(mut server: McpServer) -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());

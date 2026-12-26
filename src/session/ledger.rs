@@ -482,6 +482,27 @@ pub fn sanitize_session_id(raw: &str) -> String {
     }
 }
 
+/// Resolve a working directory for display only. The closest Git checkout
+/// wins over package manifests, including .git files in worktrees/submodules.
+pub(crate) fn find_project_root<'a>(workspace: &'a Path, home: &Path) -> Option<&'a Path> {
+    if !workspace.is_absolute() {
+        return None;
+    }
+    let ancestors = || {
+        workspace
+            .ancestors()
+            .take_while(|dir| dir.parent().is_some() && *dir != home)
+    };
+    ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .or_else(|| {
+            ancestors().find(|dir| {
+                dir.join("pnpm-workspace.yaml").is_file() || dir.join("go.work").is_file()
+            })
+        })
+        .or_else(|| ancestors().find(|dir| has_project_marker(dir)))
+}
+
 /// 判断目录本身是否像独立代码项目（防止在多项目总目录如 ~/Project 下深扫 40 个无关仓库）
 pub fn has_project_marker(dir: &Path) -> bool {
     const MARKERS: &[&str] = &[

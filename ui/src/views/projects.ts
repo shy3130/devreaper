@@ -245,6 +245,8 @@ function projectNavigation(row: UsageGroup) {
       ${tab('files', tr('空间明细', 'Files'))}
       ${tab('agents', tr('Agent 统计', 'Agents'), new Set(row.sessions.map(s => s.agent || 'unknown')).size)}
       ${tab('history', tr('会话记录', 'Sessions'), row.sessions.length)}
+      <button class="project-tab" data-action="switch-view" data-view="ports" data-filter="${esc(row.key)}"
+        title="${tr('查看这个项目的监听端口', 'View listening ports in this project')}">${icons.ports(13)}${tr('端口', 'Ports')}</button>
     </div>
     ${renderProjectAI()}
   </div>`;

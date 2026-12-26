@@ -34,6 +34,23 @@ devreaper session show --json
 
 Codex 的 `SessionStart` 提供工作目录。DevReaper 按调用 ID 配对 Bash 命令的 `PreToolUse` 和 `PostToolUse`。只在写入后收到的 `apply_patch` 事件可以关联临时文件，但无法据此测出新增量。
 
+## 在 Codex 侧栏打开 DevReaper
+
+安装本地插件后，点击桌面端左侧的 **DevReaper** 即可打开全屏面板，也能从会话侧面板进入。点「监听端口」或按 `P` 查看本机服务。无需启动网页控制台。
+
+在仓库根目录执行以下命令。需要 Rust、Node.js 和支持 `codex plugin` 的 Codex CLI。打包目录必须是新目录，请保留它作为本地插件来源。
+
+```sh
+cargo build --release --locked
+node scripts/package-codex-panel.mjs "$HOME/.local/share/devreaper/codex-panel"
+codex plugin marketplace add "$HOME/.local/share/devreaper/codex-panel"
+codex plugin add devreaper@devreaper-local
+```
+
+如果入口尚未出现，完全退出再打开桌面端。可以用 `codex plugin list --marketplace devreaper-local --json` 核对安装状态。插件自带打包时的程序副本，使用 `mcp --panel` 提供[侧栏和会话入口](https://developers.openai.com/plugins/build/extensions)。面板可操作现有的清理、隔离和设置功能。它不会重复注册给模型的工具或安装跟踪钩子。
+
+移除面板用 `codex plugin remove devreaper@devreaper-local`，再运行 `codex plugin marketplace remove devreaper-local`。原有的 `devreaper setup --target codex` 接入保持不变。
+
 ## 支持的客户端
 
 把第二列的值用于 `--target`。运行 `devreaper setup --dry-run --json` 查看本机实际选中的配置路径和可执行文件。

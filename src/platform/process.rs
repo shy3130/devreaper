@@ -27,19 +27,22 @@ pub struct ProcessSnapshot {
 
 impl ProcessSnapshot {
     pub fn capture() -> Self {
-        Self::capture_with_system().0
+        Self::capture_with_system(false).0
     }
 
     /// The live monitor also needs process start times. Reuse the guard's
     /// enumeration without retaining command lines between refreshes.
-    pub(crate) fn capture_with_system() -> (Self, System) {
+    pub(crate) fn capture_with_system(include_owners: bool) -> (Self, System) {
         let self_pid = std::process::id();
         let mut sys = System::new();
-        let kind = ProcessRefreshKind::nothing()
+        let mut kind = ProcessRefreshKind::nothing()
             .with_memory()
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cwd(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet);
+        if include_owners {
+            kind = kind.with_user(UpdateKind::Always);
+        }
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
 
         let procs = sys

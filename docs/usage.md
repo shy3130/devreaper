@@ -18,6 +18,7 @@ devreaper scan --json --compact
 | Open the local console | `devreaper ui` |
 | Print the private login URL without opening a browser | `devreaper ui --no-open` |
 | Choose a port on first launch | `devreaper ui --port 8765` |
+| List local TCP listeners and processes | `devreaper ports` |
 | Use the interactive terminal in English | `devreaper --lang en` |
 | Check free disk space and quarantine quickly | `devreaper check --fast --json` |
 | Include temp and environment budgets | `devreaper check --with-envs --json` |
@@ -36,6 +37,25 @@ The terminal view accepts mouse clicks and scrolling. Press `L` for language, `4
 - **`2` Envs and `3` Temp** — Press `Space` to select items, `c` to preview and `x` to clear the selection. Use `i` to toggle protection and `z` to pause or resume a process on macOS or Linux.
 - **`4` Caches** — `Enter`, `c` or `y` immediately runs cleanup for the highlighted eligible cache, bypassing quarantine.
 - **`5` Guard** — Select a vault item with the arrow keys and press lowercase `u` to restore it. Uppercase `U` asks to restore all items in the current scope. Press `c` or uppercase `P` to confirm permanent deletion of one item or all items in the current scope, respectively. Lowercase `p` purges expired items immediately on a single volume and asks for confirmation under **All volumes**. Use `e` to edit guard thresholds.
+
+## Find project ports
+
+Press `P` in the web console to open **Ports**, or choose **Ports** inside a project to filter by that project. Press `6` in the terminal UI. In either interface, press `/` to search by path, process name, process ID (PID) or port. The list refreshes every three seconds by default. Press `r` to refresh manually.
+
+```sh
+devreaper ports                    # List visible local TCP listeners
+devreaper ports --workspace .      # Processes working here or in subdirectories
+devreaper ports --port 5173        # Find the process listening on 5173
+devreaper ports --workspace . --json
+```
+
+DevReaper looks for a Git checkout or project manifest above the working directory, across all volumes. This works without agent setup. It cannot determine who launched a service. Processes sharing a port appear on separate rows. Multiple addresses for the same process and port share a row. System permissions can hide process details.
+
+In the web console and Codex panel, open **Ports** below **Quarantine**. Copy the address or use **HTTP** to try opening a loopback or wildcard listener in a browser. Refreshing reads the local socket table and process information without probing services. Use the appropriate client for databases and HTTPS-only services.
+
+**Stop** is available only for eligible processes running under your account in a recognized project. Check the project path, process ID (PID), and all ports the process listens on, then select **Confirm stop**. Press Esc to cancel. In the terminal interface, press `s` to review and `y` to confirm. Review again if 60 seconds pass or the process or listeners change.
+
+DevReaper requests that only the selected process exit. It never forces termination or signals the whole process tree. Other processes may keep a shared port open, and a supervisor may restart the service. On Windows you may need to stop a service from the terminal that started it.
 
 ## Preview and restore
 

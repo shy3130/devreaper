@@ -26,15 +26,17 @@ pub enum Tab {
     Temp,
     Caches,
     Guard,
+    Ports,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Overview,
         Tab::Envs,
         Tab::Temp,
         Tab::Caches,
         Tab::Guard,
+        Tab::Ports,
     ];
 
     pub fn title(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Tab {
             Self::Temp => tr("临时盘", "Temp"),
             Self::Caches => tr("开发缓存", "Caches"),
             Self::Guard => tr("防爆守卫", "Guard"),
+            Self::Ports => tr("端口", "Ports"),
         }
     }
 
@@ -54,6 +57,7 @@ impl Tab {
             Self::Temp => "◫",
             Self::Caches => "✦",
             Self::Guard => "❖",
+            Self::Ports => "⇄",
         }
     }
 
@@ -62,7 +66,7 @@ impl Tab {
     }
 
     pub fn key_hint(self) -> &'static str {
-        const DIGITS: [&str; Tab::ALL.len()] = ["1", "2", "3", "4", "5"];
+        const DIGITS: [&str; Tab::ALL.len()] = ["1", "2", "3", "4", "5", "6"];
         DIGITS[self.index()]
     }
 
@@ -186,6 +190,7 @@ pub enum SidebarAction {
 
 #[derive(Debug, Clone)]
 pub enum ModalState {
+    ConfirmStopPort(Box<crate::scanner::ports::StopPlan>),
     ConfirmClean {
         plan: CleanPlan,
         devices: HashMap<PathBuf, u64>,
@@ -314,8 +319,9 @@ pub struct AppState {
     pub expanded_tmp_groups: HashSet<usize>,
     pub selected_tmp_ids: HashSet<String>,
 
-    // Caches tab state
+    // Caches and ports
     pub cache_cursor: usize,
+    pub(super) ports: super::ports::PortList,
 
     // Search & detail pane scrolling
     pub search_active: bool,
@@ -384,6 +390,7 @@ impl AppState {
             expanded_tmp_groups: HashSet::new(),
             selected_tmp_ids: HashSet::new(),
             cache_cursor: 0,
+            ports: Default::default(),
             search_active: false,
             search_query: String::new(),
             detail_scroll: 0,
@@ -441,6 +448,9 @@ impl AppState {
     }
 
     pub fn on_tab_switched(&mut self) {
+        if self.tab == Tab::Ports {
+            self.ports.request_refresh();
+        }
         self.search_active = false;
         self.hovered_disk = None;
         self.reset_detail_scroll();
@@ -1086,7 +1096,7 @@ impl AppState {
                     }
                 }
             }
-            Tab::Guard | Tab::Caches => {}
+            Tab::Guard | Tab::Caches | Tab::Ports => {}
         }
     }
 

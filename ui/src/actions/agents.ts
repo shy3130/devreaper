@@ -172,7 +172,7 @@ export async function sendOrCopyAgentPrompt(promptText: string) {
   await copyText(promptText, 'prompt');
 }
 
-export async function copyText(text: string, kind: 'path' | 'prompt') {
+export async function copyText(text: string, kind: 'path' | 'prompt' | 'address') {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
@@ -197,13 +197,16 @@ export async function copyText(text: string, kind: 'path' | 'prompt') {
       copyTimer = null;
       render();
     }, 1500);
-    if (kind === 'prompt') {
+    if (kind === 'address') {
+      showToast(tr('地址已复制', 'Address copied'));
+    } else if (kind === 'prompt') {
       showToast(tr('已复制提问，粘贴到 AI 对话即可', 'Prompt copied. Paste it into your AI chat.'));
     }
     render();
   } catch {
     const message = kind === 'prompt'
       ? tr('复制提问失败', 'Could not copy prompt')
+      : kind === 'address' ? tr('复制地址失败', 'Could not copy address')
       : tr('复制路径失败', 'Could not copy path');
     showToast(message, { isErr: true });
     render();

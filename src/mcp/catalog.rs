@@ -1,6 +1,43 @@
 use super::MONITOR_URI;
 use serde_json::{Value, json};
 
+/// The desktop plugin can coexist with the normal MCP integration. Keep its
+/// entire tool list app-only, including the two archive calls shared with agents.
+pub(super) fn panel_tools() -> Vec<Value> {
+    let Value::Array(mut tools) = tool_definitions() else {
+        unreachable!("tool catalog is an array");
+    };
+    tools.retain_mut(|tool| {
+        let name = tool["name"].as_str().unwrap_or_default();
+        if name == "open_monitor" {
+            tool["title"] = json!("DevReaper");
+            tool["description"] = json!("Open the local DevReaper dashboard for projects, listening ports and disk usage.");
+            tool["annotations"] = json!({
+                "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false
+            });
+            tool["_meta"] = json!({
+                "ui": { "resourceUri": MONITOR_URI },
+                "openai/ui": { "entrypoints": [{"type": "global"}, {"type": "thread"}] }
+            });
+            // Reuse the self-contained app icon without making network requests.
+            if let Some((_, rest)) = super::EMBEDDED_MONITOR_HTML.split_once("href=\"data:image/svg+xml,")
+                && let Some((icon, _)) = rest.split_once('"')
+            {
+                tool["icons"] = json!([{
+                    "src": format!("data:image/svg+xml,{}", icon.replace(' ', "%20")),
+                    "mimeType": "image/svg+xml",
+                    "sizes": ["any"]
+                }]);
+            }
+        } else if !matches!(name, "archive_search" | "archive_create") {
+            return tool["_meta"]["ui"]["visibility"] == json!(["app"]);
+        }
+        tool["_meta"]["ui"]["visibility"] = json!(["app"]);
+        true
+    });
+    tools
+}
+
 pub(super) fn tool_definitions() -> Value {
     json!([
         {
@@ -37,6 +74,7 @@ pub(super) fn tool_definitions() -> Value {
                 "properties": {
                     "workspace": { "type": "string" },
                     "refresh_session_sizes": { "type": "boolean", "default": false },
+                    "include_ports": { "type": "boolean", "default": false, "description": "Include local TCP listeners with process and project paths for the Ports view." },
                     "include_resources": { "type": "boolean", "default": false, "description": "Sample live memory, CPU power where available and uptime. Project processes are included only with session details." },
                     "include_sessions": { "type": "boolean", "default": true, "description": "Set false to omit file details and full size scans. session_count includes all ledgers. usage_session_count and usage_project_count count conversations and project roots with current disk usage or measured growth." }
                 }
@@ -44,6 +82,25 @@ pub(super) fn tool_definitions() -> Value {
             "_meta": {
                 "ui": { "visibility": ["app"] }
             }
+        },
+        {
+            "name": "stop_project_port",
+            "title": "Stop a project listener",
+            "description": "Preview one project process and its TCP listeners. Confirm only after the user reviews and accepts this specific stop request.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["preview", "confirm"] },
+                    "pid": { "type": "integer", "minimum": 2, "maximum": 2147483647 },
+                    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "started_at": { "type": "integer", "minimum": 1 },
+                    "confirmation_id": { "type": "string" },
+                    "locale": { "type": "string" }
+                },
+                "required": ["action", "pid", "port", "started_at"],
+                "additionalProperties": false
+            },
+            "_meta": { "ui": { "visibility": ["app"] } }
         },
         {
             "name": "quarantine_temp",

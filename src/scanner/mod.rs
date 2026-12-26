@@ -2,6 +2,7 @@ pub mod dev_cache;
 pub mod env_advise;
 pub mod env_detector;
 pub(crate) mod outputs;
+pub(crate) mod ports;
 pub mod runtime_detector;
 pub mod size;
 pub mod tmp_scanner;

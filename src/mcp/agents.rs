@@ -4,7 +4,7 @@ use crate::agent_setup::{
     is_pi_detected, muse_dir, opencode_dir, pi_skill_file, plugins, resolve_devreaper_binary,
     run_agent_setup_default,
 };
-use crate::config::{Config, home_dir, shorten_home};
+use crate::config::{home_dir, shorten_home};
 use crate::i18n::{is_zh, tr};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -96,9 +96,7 @@ impl McpServer {
                     "Connected with auto-backup (open a new chat or restart the client to apply)"
                         .to_string()
                 };
-                let state = self
-                    .live_reader()
-                    .build(Config::load(), None, true, false, false);
+                let state = self.live_reader().sessions();
                 json!({
                     "content": [{ "type": "text", "text": msg }],
                     "structuredContent": {
@@ -141,9 +139,7 @@ impl McpServer {
                         paths.join(", ")
                     )
                 };
-                let state = self
-                    .live_reader()
-                    .build(Config::load(), None, true, false, false);
+                let state = self.live_reader().sessions();
                 json!({
                     "content": [{ "type": "text", "text": msg }],
                     "structuredContent": {

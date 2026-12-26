@@ -64,6 +64,8 @@ pub enum Commands {
     Archive(ArchiveArgs),
     /// Safely freeze (SIGSTOP) or resume (SIGCONT) busy compute processes
     Process(ProcessArgs),
+    /// Show local TCP listening ports, their processes and working directories
+    Ports(PortsArgs),
     /// Lightweight background disk guard daemon (auto-reap old temp runs + low disk alerts)
     Guard(GuardArgs),
     /// Manage configuration, whitelists, and policy thresholds (~/.config/devreaper/config.toml)
@@ -81,9 +83,26 @@ pub enum Commands {
     /// Inspect or prune tracked AI agent sessions (per-project envs & temporary files)
     Session(SessionArgs),
     /// Run the built-in stdio MCP server + MCP App real-time Monitor UI
-    Mcp,
+    Mcp {
+        /// Serve only the Codex sidebar and conversation panel, without a second set of agent tools
+        #[arg(long)]
+        panel: bool,
+    },
     /// Open the local Web Console, reusing the running instance if available
     Ui(UiArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PortsArgs {
+    /// Only processes working in this directory or one of its descendants
+    #[arg(long)]
+    pub workspace: Option<String>,
+    /// Only show listeners on this TCP port
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub port: Option<u16>,
+    /// Output machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -555,6 +574,7 @@ pub fn run_command(cmd: Commands) -> Result<i32, String> {
         Commands::Cache(args) => cmd_cache(args).map(|()| 0),
         Commands::Restore(args) => cmd_restore(args).map(|()| 0),
         Commands::Archive(args) => cmd_archive(args).map(|()| 0),
+        Commands::Ports(args) => cmd_ports(args).map(|()| 0),
         Commands::Process(args) => cmd_process(args).map(|()| 0),
         Commands::Guard(args) => cmd_guard(args).map(|()| 0),
         Commands::Config(args) => cmd_config(args).map(|()| 0),
@@ -564,7 +584,8 @@ pub fn run_command(cmd: Commands) -> Result<i32, String> {
         Commands::Task(args) => crate::task::execute(args),
         Commands::Hook(args) => cmd_hook(args).map(|()| 0),
         Commands::Session(args) => cmd_session(args).map(|()| 0),
-        Commands::Mcp => run_stdio_server().map(|()| 0),
+        Commands::Mcp { panel: true } => crate::mcp::run_panel_server().map(|()| 0),
+        Commands::Mcp { panel: false } => run_stdio_server().map(|()| 0),
         Commands::Ui(args) => run_web_ui(args.port, args.no_open).map(|()| 0),
     }
 }
@@ -1864,6 +1885,58 @@ fn cmd_archive(args: ArchiveArgs) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn cmd_ports(args: PortsArgs) -> Result<(), String> {
+    let workspace = args
+        .workspace
+        .as_deref()
+        .map(|raw| {
+            let path = expand_tilde(raw);
+            if !path.is_dir() {
+                return Err(format!("{}: {raw}", tr("无效工作目录", "Invalid workspace")));
+            }
+            path.canonicalize().map_err(|err| format!("{raw}: {err}"))
+        })
+        .transpose()?;
+    let mut rows = crate::scanner::ports::list()?;
+    rows.retain(|row| {
+        args.port.is_none_or(|port| port == row.port)
+            && workspace.as_ref().is_none_or(|root| {
+                row.cwd.as_deref().is_some_and(|path| {
+                    crate::platform::path_is_inside(std::path::Path::new(path), root)
+                })
+            })
+    });
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?
+        );
+    } else if rows.is_empty() {
+        println!(
+            "{}",
+            tr("没有匹配的 TCP 监听端口", "No matching TCP listeners")
+        );
+    } else {
+        println!(
+            "{}  {:>7}  {}  {}",
+            pad_right(tr("TCP 监听地址", "TCP listener"), 22),
+            "PID",
+            pad_right(tr("进程", "Process"), 18),
+            tr("工作目录", "Working directory")
+        );
+        for row in rows {
+            let pid = row.pid.map(|p| p.to_string()).unwrap_or_else(|| "—".into());
+            println!(
+                "{:<22}  {pid:>7}  {}  {}",
+                row.endpoints(),
+                pad_right(&row.process_label(), 18),
+                row.directory()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn cmd_process(args: ProcessArgs) -> Result<(), String> {

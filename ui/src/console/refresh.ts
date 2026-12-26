@@ -74,18 +74,20 @@ let refreshPending = false;
 export async function refreshNow(fromPoll = false) {
   if (fromPoll && refreshPending) return;
   const request = ++refreshVersion;
+  const includePorts = ui.activeView === 'ports';
   refreshPending = true;
   try {
     const includeSessions = ui.activeView === 'sessions';
     const sc = await transport.callTool<LiveState>('get_live_state', {
       locale: currentLang(),
       include_sessions: includeSessions,
+      include_ports: includePorts,
       refresh_session_sizes: includeSessions && !fromPoll,
     });
     // Interaction or a mutation may have started while the request was in flight.
     if (request !== refreshVersion || (fromPoll && !canPoll())) return;
     // A poll started on another tab must not overwrite session details.
-    if (!sc || (!includeSessions && ui.activeView === 'sessions')) return;
+    if (!sc || (!includeSessions && ui.activeView === 'sessions') || includePorts !== (ui.activeView === 'ports')) return;
     if (fromPoll && (ui.smartClean || ui.pendingAction) && ui.machine &&
         sameVolumes(sc.disks ?? [], volumeMap(ui.machine.disks ?? []))) return;
     const sessionsChanged = includeSessions && fromPoll && ui.machine &&
@@ -105,7 +107,11 @@ export async function refreshNow(fromPoll = false) {
     }
     render();
   } catch (err) {
-    if (!fromPoll && request === refreshVersion) {
+    if (request === refreshVersion && includePorts && ui.activeView === 'ports' && ui.machine) {
+      // Don't leave stale service links on screen after a failed refresh.
+      acceptLive({ ...ui.machine, ports: undefined, ports_error: String(err) });
+      render();
+    } else if (!fromPoll && request === refreshVersion) {
       showToast(tr(`刷新失败: ${String(err)}`, `Refresh failed: ${String(err)}`), { isErr: true });
       render();
     }
@@ -195,8 +201,8 @@ export async function afterMutationRefresh(refreshHost = false) {
 }
 
 function canPoll() {
-  return ui.autoRefresh && !document.hidden && !ui.showShortcuts && !document.querySelector('.session-picker[open]') && !ui.busyKey && (!ui.pendingAction || isCleanupDialog()) && !ui.smartClean?.running && !ui.hostScanning &&
-    !document.activeElement?.matches('#view-search, #project-root-input, .setting-input') &&
+  return ui.autoRefresh && !document.hidden && !ui.showShortcuts && !document.querySelector('.session-picker[open]') && !ui.busyKey && (!ui.pendingAction || isCleanupDialog()) && !ui.smartClean?.running &&
+    (ui.activeView === 'ports' || (!ui.hostScanning && !document.activeElement?.matches('#view-search, #project-root-input, .setting-input'))) &&
     !interactionInProgress();
 }
 

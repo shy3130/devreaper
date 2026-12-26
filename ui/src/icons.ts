@@ -64,6 +64,12 @@ export const icons = {
       `<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/>`,
       s,
     ),
+  ports: (s = 14) => svg(
+    `<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M7 8h10v6h-3v2h-4v-2H7zM10 8v2m4-2v2"/>`, s,
+  ),
+  external: (s = 14) => svg(
+    `<path d="M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M14 3h7v7M11 13 21 3"/>`, s,
+  ),
   terminal: (s = 14) =>
     svg(`<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>`, s),
   agent: (s = 14) =>
@@ -152,6 +158,8 @@ export const icons = {
   x: (s = 13) => svg(`<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>`, s),
   power: (s = 14) =>
     svg(`<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>`, s),
+  stopCircle: (s = 16) =>
+    svg(`<circle cx="12" cy="12" r="10"/><rect x="7.5" y="7.5" width="9" height="9" rx="1.5" fill="currentColor" stroke="none"/>`, s),
   chevronDown: (s = 12) => svg(`<polyline points="6 9 12 15 18 9"/>`, s),
   chevronUp: (s = 12) => svg(`<polyline points="18 15 12 9 6 15"/>`, s),
   chevronRight: (s = 12) => svg(`<polyline points="9 6 15 12 9 18"/>`, s),

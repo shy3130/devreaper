@@ -3,7 +3,7 @@ import { syncLangFromState } from './console/format.ts';
 import { acceptLive, onVisibilityChange, refreshNow, runHostScan, setupPolling } from './console/refresh.ts';
 import { isHostView, pageScope } from './console/selectors.ts';
 import { transport, ui } from './console/store.ts';
-import { shortcutViews, type LiveState, type ViewId } from './console/types.ts';
+import { views, type LiveState, type ViewId } from './console/types.ts';
 import { onClick } from './events/click.ts';
 import { bindFormControls } from './events/forms.ts';
 import { onKeyDown, onResize } from './events/keyboard.ts';
@@ -69,7 +69,7 @@ async function init() {
           filterMode?: string;
           manualTheme?: 'light' | 'dark' | null;
         };
-        if (parsed.activeView && shortcutViews.includes(parsed.activeView)) {
+        if (parsed.activeView && views.includes(parsed.activeView)) {
           ui.activeView = parsed.activeView;
         }
         if (typeof parsed.filterMode === 'string') {

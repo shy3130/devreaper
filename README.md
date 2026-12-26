@@ -93,10 +93,13 @@ devreaper setup --dry-run                                # Preview setup across 
 devreaper setup                                          # One-click connect (or pass --target codex/claude/cursor)
 devreaper                                                # Open full-screen terminal UI (TUI)
 devreaper ui                                             # Open built-in web console (GUI, 127.0.0.1)
+devreaper ports                                          # Show local TCP listeners, processes and working directories
 devreaper task run --name trial -- python3 experiment.py # Run a managed job: archive results, isolate scratch
 ```
 
 > Start a new agent session after setup to use DevReaper directly in chat. Keep the web console login URL private (`devreaper ui` reuses the active instance; press `Ctrl+C` in the original terminal to stop it).
+
+**Which port did your agent start the server on?** Press `P` in the web console or `6` in the terminal UI. Press `/` to search by project, directory, process or port. You can also run [`devreaper ports --workspace .`](docs/usage.md#find-project-ports) from the repository root.
 
 ## Architecture
 
@@ -111,7 +114,7 @@ devreaper task run --name trial -- python3 experiment.py # Run a managed job: ar
 
 ## Terminal UI (TUI)
 
-Run `devreaper` for a keyboard- and mouse-friendly full-screen terminal UI: press `d` to switch volumes, `1`–`5` for Overview, Envs, Temp, Caches, and Guard, `?` for help, `L` for language, and `q` to quit.
+Run `devreaper` for a keyboard- and mouse-friendly full-screen terminal UI: press `d` to switch volumes, `1`–`6` for Overview, Envs, Temp, Caches, Guard, and Ports, `?` for help, `L` for language, and `q` to quit.
 
 <img src="docs/images/tui-overview-en.png" width="100%" alt="Terminal Overview with All volumes selected to the left of Main and Work SSD. Together they have 796.25 GiB free. The cleanup estimate is 12.50 GiB.">
 

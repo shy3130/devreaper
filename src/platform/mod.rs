@@ -2,6 +2,7 @@ pub mod disk;
 pub mod notify;
 pub mod open_files;
 pub(crate) mod picker;
+pub(crate) mod ports;
 pub mod process;
 pub(crate) mod resources;
 pub mod service;

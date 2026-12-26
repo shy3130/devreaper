@@ -21,6 +21,7 @@ import { cleanupSummary, renderRightInspector } from './inspectors.ts';
 import { renderAllowlistView, renderArchivesView, renderVaultView } from './management.ts';
 import { navigation, railItem, renderRailDisk } from './navigation.ts';
 import { renderOverviewView, volumeCountLabel } from './overview.ts';
+import { portSummary, renderPortsView } from './ports.ts';
 import { breadcrumb, renderSessionsView, usageTotals } from './projects.ts';
 import { usageProjectCount } from './session-details.ts';
 import { renderSettingsView } from './settings.ts';
@@ -193,6 +194,12 @@ export function render() {
           : tr('开发环境、构建产物和临时文件', 'Environments, builds and temporary files'),
       };
     }
+    if (ui.activeView === 'ports') {
+      return {
+        icon: icons.ports(14), tone: 't-teal', title: tr('监听端口', 'Ports'),
+        summary: portSummary(st),
+      };
+    }
     if (ui.activeView === 'vault') {
       const rows = filteredVaultItems(st);
       const total = ui.filterMode === 'all' && !ui.searchQuery.trim() ? st.quarantine_bytes : sumBytes(rows);
@@ -247,6 +254,7 @@ export function render() {
   const viewContent =
     ui.activeView === 'overview'
       ? renderOverviewView(st)
+      : ui.activeView === 'ports' ? renderPortsView(st)
       : ui.activeView === 'tmp'
         ? renderTmpView()
         : ui.activeView === 'envs'
@@ -291,7 +299,8 @@ export function render() {
             <button class="icon-btn" data-action="close-shortcuts">${icons.x(13)}</button>
           </div>
           <div class="kbd-list">
-            <div class="kbd-row"><span>${tr('按菜单顺序切换页面', 'Open a page in menu order')}</span><span><kbd>1</kbd> – <kbd>6</kbd></span></div>
+            <div class="kbd-row"><span>${tr('概况 / 项目 / 环境 / 临时 / 缓存 / 隔离仓', 'Overview / Projects / Envs / Temp / Caches / Vault')}</span><span><kbd>1</kbd> – <kbd>6</kbd></span></div>
+            <div class="kbd-row"><span>${tr('查看监听端口', 'View listening ports')}</span><span><kbd>p</kbd></span></div>
             <div class="kbd-row"><span>${tr('保护白名单 / 实验归档', 'Allowlist / Archives')}</span><span><kbd>7</kbd> / <kbd>8</kbd></span></div>
             <div class="kbd-row"><span>${tr('设置', 'Settings')}</span><span><kbd>9</kbd> / <kbd>,</kbd></span></div>
             <div class="kbd-row"><span>${esc(tr('预览当前分类的清理项', 'Preview cleanup in the current category'))}</span><span><kbd>c</kbd></span></div>
@@ -313,7 +322,7 @@ export function render() {
   const behindDialog = modalOpen ? 'inert' : '';
   const nav = navigation(st, displayedScan, suggestions.total);
   const nested = Boolean(ui.usageGroup) || inSettingsDetail();
-  const hideInspector = ui.activeView === 'settings' || ui.activeView === 'overview'
+  const hideInspector = ui.activeView === 'settings' || ui.activeView === 'overview' || ui.activeView === 'ports'
     || (!keys.length && ['vault', 'allowlist', 'archives'].includes(ui.activeView))
     || (ui.activeView === 'sessions' && (!ui.usageGroup || ui.projectTab !== 'files' || (!keys.length && !ui.searchQuery.trim())));
   patchScreen(root, `<div class="shell ${hideInspector ? 'no-inspector' : ''}">
@@ -421,8 +430,9 @@ export function render() {
       </div>
 
       <footer class="ws-footer">
-        <span class="mono">${esc(
-          tr(
+        <span class="mono">${esc(ui.activeView === 'ports'
+          ? tr('同一端口按进程分行显示', 'One row per process and port')
+          : tr(
             `${volumeCountLabel(st.disks ?? [])} · 项目 ${usageProjectCount(st)}`,
             `${volumeCountLabel(st.disks ?? [])} · ${usageProjectCount(st)} project(s)`,
           ),

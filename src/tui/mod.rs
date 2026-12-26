@@ -1,3 +1,4 @@
+mod ports;
 pub mod state;
 pub mod theme;
 pub mod views;
@@ -297,6 +298,9 @@ fn quarantine_notice(count: usize, bytes: u64) -> String {
 }
 
 fn poll_async_workers(state: &mut AppState, workers: &mut AsyncWorkers) {
+    if state.tab == Tab::Ports {
+        state.ports.poll();
+    }
     if let Some(rx) = &workers.scan_rx {
         let mut finished = false;
         while let Ok(msg) = rx.try_recv() {
@@ -788,6 +792,11 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent, workers: &mut AsyncWork
                     state.cache_cursor = idx;
                 }
             }
+            Tab::Ports => {
+                if idx < state.ports.visible().count() {
+                    state.ports.cursor = idx;
+                }
+            }
             Tab::Guard => {
                 if idx < state.quarantine_items.len() {
                     state.quarantine_cursor = idx;
@@ -805,6 +814,14 @@ fn apply_modal_action(state: &mut AppState, action: ModalAction, workers: &mut A
     match (modal, action) {
         (_, ModalAction::Cancel) => {
             state.modal = None;
+        }
+        (ModalState::ConfirmStopPort(plan), ModalAction::Confirm) => {
+            state.modal = None;
+            match plan.confirm() {
+                Ok(msg) => state.set_toast(msg, false),
+                Err(err) => state.set_toast(err, true),
+            }
+            state.ports.request_refresh();
         }
         (ModalState::ConfirmClean { mut plan, devices }, ModalAction::ToggleMode) => {
             plan.mode = plan.mode.next();
@@ -949,7 +966,8 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
                 }
                 _ => {}
             },
-            ModalState::ConfirmPurgeAll { .. }
+            ModalState::ConfirmStopPort(_)
+            | ModalState::ConfirmPurgeAll { .. }
             | ModalState::ConfirmPurgeOne { .. }
             | ModalState::ConfirmRestoreAll { .. } => {
                 match key.code {
@@ -1014,22 +1032,30 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
 
     // 2. 搜索输入模式
     if state.search_active {
+        let query = if state.tab == Tab::Ports {
+            &mut state.ports.query
+        } else {
+            &mut state.search_query
+        };
         match key.code {
-            KeyCode::Enter => state.search_active = false,
+            KeyCode::Enter => {
+                state.search_active = false;
+                return;
+            }
             KeyCode::Esc => {
                 state.search_active = false;
-                state.search_query.clear();
-                state.clamp_cursors();
+                query.clear();
             }
             KeyCode::Backspace => {
-                state.search_query.pop();
-                state.clamp_cursors();
+                query.pop();
             }
-            KeyCode::Char(ch) => {
-                state.search_query.push(ch);
-                state.clamp_cursors();
-            }
-            _ => {}
+            KeyCode::Char(ch) => query.push(ch),
+            _ => return,
+        }
+        if state.tab == Tab::Ports {
+            state.ports.cursor = 0;
+        } else {
+            state.clamp_cursors();
         }
         return;
     }
@@ -1067,7 +1093,11 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             return;
         }
         KeyCode::Char('r' | 'R') => {
-            trigger_rescan(state, workers);
+            if state.tab == Tab::Ports {
+                state.ports.request_refresh();
+            } else {
+                trigger_rescan(state, workers);
+            }
             return;
         }
         KeyCode::Char('d' | 'D') => {
@@ -1103,7 +1133,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             state.set_toast(tr("已清空全部勾选", "Cleared all selections"), false);
             return;
         }
-        KeyCode::Char('/') if matches!(state.tab, Tab::Envs | Tab::Temp) => {
+        KeyCode::Char('/') if matches!(state.tab, Tab::Envs | Tab::Temp | Tab::Ports) => {
             state.search_active = true;
             return;
         }
@@ -1134,6 +1164,24 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
                 state.tab = Tab::Caches;
                 state.on_tab_switched();
             }
+            _ => {}
+        },
+        Tab::Ports => match key.code {
+            KeyCode::Down | KeyCode::Char('j' | 'J') => move_cursor_down(state),
+            KeyCode::Up | KeyCode::Char('k' | 'K') => move_cursor_up(state),
+            KeyCode::Char('s' | 'S') => {
+                if let (Some(row), Some(Ok(rows))) = (state.ports.selected(), &state.ports.data) {
+                    match crate::scanner::ports::StopPlan::from_snapshot(row, rows) {
+                        Ok(plan) => state.modal = Some(ModalState::ConfirmStopPort(Box::new(plan))),
+                        Err(err) => state.set_toast(err, true),
+                    }
+                }
+            }
+            KeyCode::Esc => {
+                state.ports.query.clear();
+                state.ports.cursor = 0;
+            }
+            KeyCode::Char('o' | 'O') => trigger_open_selected_in_fm(state),
             _ => {}
         },
         Tab::Caches => match key.code {
@@ -1464,6 +1512,11 @@ fn move_cursor_down(state: &mut AppState) {
                 state.cache_cursor += 1;
             }
         }
+        Tab::Ports => {
+            if state.ports.cursor + 1 < state.ports.visible().count() {
+                state.ports.cursor += 1;
+            }
+        }
         Tab::Guard => {
             let len = state.quarantine_items.len();
             if len > 0 && state.quarantine_cursor + 1 < len {
@@ -1497,6 +1550,7 @@ fn move_cursor_up(state: &mut AppState) {
                 state.reset_detail_scroll();
             }
         }
+        Tab::Ports => state.ports.cursor = state.ports.cursor.saturating_sub(1),
         Tab::Caches => state.cache_cursor = state.cache_cursor.saturating_sub(1),
         Tab::Guard => state.quarantine_cursor = state.quarantine_cursor.saturating_sub(1),
         Tab::Overview => {}
@@ -1736,6 +1790,10 @@ fn trigger_open_selected_in_fm(state: &mut AppState) {
                 None => None,
             }
         }),
+        Tab::Ports => state
+            .ports
+            .selected()
+            .and_then(|p| p.cwd.as_ref().map(PathBuf::from)),
         Tab::Caches => state.selected_cache().map(|c| c.path.clone()),
         Tab::Guard => state
             .quarantine_items
@@ -1877,11 +1935,12 @@ mod shortcut_tests {
             assert_eq!(tab.next(), Tab::ALL[(i + 1) % Tab::ALL.len()]);
             assert_eq!(tab.next().prev(), tab);
         }
-        for key in ['0', '6', 'c', 'u', '?'] {
+        for key in ['0', '7', 'c', 'u', '?'] {
             assert_eq!(Tab::from_key(key), None);
         }
         assert_eq!(Tab::from_key('4'), Some(Tab::Caches));
         assert_eq!(Tab::from_key('5'), Some(Tab::Guard));
+        assert_eq!(Tab::from_key('6'), Some(Tab::Ports));
         for (lang, hint) in [
             (Lang::ZhCn, "[5 守卫] 按 u"),
             (Lang::En, "[5 Guard] Press u"),

@@ -8,10 +8,12 @@ import type { DiskView, HostTmpView } from '../volumes.ts';
 
 export type Lang = 'zh' | 'en';
 export type LangPref = 'auto' | 'zh' | 'en';
-export const mainViews = ['overview', 'sessions', 'envs', 'tmp', 'caches', 'vault'] as const;
-export const shortcutViews = [...mainViews, 'allowlist', 'archives', 'settings'] as const;
+export const mainViews = ['overview', 'sessions', 'envs', 'tmp', 'caches', 'vault', 'ports'] as const;
+export const views = [...mainViews, 'allowlist', 'archives', 'settings'] as const;
 export type MainView = typeof mainViews[number];
-export type ViewId = typeof shortcutViews[number];
+export type ViewId = typeof views[number];
+// Ports uses P. Keep the established 1–9 shortcuts for the other views.
+export const shortcutViews = views.filter(view => view !== 'ports');
 
 export type SortField = 'size' | 'name' | 'status' | 'time';
 export type SortDir = 'asc' | 'desc';
@@ -79,7 +81,26 @@ interface AgentIntegrationsView {
   items: AgentIntegrationItem[];
 }
 
+export interface PortListener {
+  port: number;
+  pid: number | null;
+  addresses: string[];
+  process: string | null;
+  cwd: string | null;
+  project: string | null;
+  stop_started_at?: number;
+}
+
+export interface StopPortPreview {
+  confirmation_id: string;
+  listener: PortListener;
+  ports: number[];
+  shared_ports: number[];
+}
+
 export interface LiveState {
+  ports?: PortListener[];
+  ports_error?: string;
   generated_at: string;
   last_session_at?: Record<string, string>;
   config_language?: string;
@@ -116,6 +137,7 @@ export function selectedRestores(plan: RestoreBatch) {
 export type PendingAction =
   | EntryForm
   | RestoreBatch
+  | { kind: 'stop-port'; preview: StopPortPreview }
   | { kind: 'remove-rule'; rule: AllowlistEntryView }
   | { kind: 'archive-files'; archive: ArchiveView; files?: { rel_path: string; size_bytes: number }[]; error?: string }
   | { kind: 'quarantine-tmp'; path: string; name: string; sizeBytes: number }

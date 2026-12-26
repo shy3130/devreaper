@@ -390,6 +390,43 @@ pub fn render_confirm_purge_all(
     f.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), sections[1]);
 }
 
+pub(super) fn render_confirm_stop_port(
+    f: &mut Frame,
+    area: Rect,
+    plan: &crate::scanner::ports::StopPlan,
+    hits: &mut UiHits,
+) {
+    dim_backdrop(f, area);
+    let popup = centered_rect(82, 65, area);
+    f.render_widget(Clear, popup);
+    let block = modal_block(tr("停止项目进程？", "Stop project process?"), Theme::RED);
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+    let [content, buttons] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let row = &plan.listener;
+    let ports = plan.ports().iter().map(|port| format!(":{port}")).collect::<Vec<_>>().join(", ");
+    let mut lines = vec![
+        Line::styled(
+            format!("{}  ·  PID {}  ·  :{}", row.process_label(), row.pid.unwrap_or_default(), row.port),
+            Style::default().fg(Theme::ACCENT),
+        ),
+        Line::raw(row.directory()),
+        Line::raw(format!("{}  {ports}", tr("受影响的端口", "Affected ports"))),
+        Line::raw(tr("将请求进程退出，正在处理的请求可能中断。", "Shutdown may interrupt active requests.")),
+    ];
+    if !plan.shared_ports.is_empty() {
+        lines.push(Line::styled(
+            tr("其他进程共用部分端口，停止后可能仍被占用。", "Shared ports may remain in use by other processes."),
+            Style::default().fg(Theme::RED),
+        ));
+    }
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), content);
+    render_centered_buttons(f, buttons, &[
+        (ModalAction::Cancel, tr(" [Esc] 取消 ", " [Esc] Cancel "), Style::default().bg(Theme::CHIP_BG)),
+        (ModalAction::Confirm, tr(" [y] 确认停止 ", " [y] Confirm stop "), Style::default().fg(Theme::BG_BASE).bg(Theme::RED)),
+    ], hits);
+}
+
 pub fn render_confirm_purge_one(
     f: &mut Frame,
     area: Rect,
@@ -893,6 +930,13 @@ pub fn render_help(f: &mut Frame, area: Rect, hits: &mut UiHits) {
             "               s 启停守卫，g 试跑，e 编辑规则",
             "               s toggles the guard, g runs a dry run, e edits rules",
         )),
+        workspace(
+            Tab::Ports,
+            tr(
+                "/ 搜索端口或进程，r 刷新，s 确认停止项目进程",
+                "/ searches listeners, r refreshes, s reviews a process before stopping",
+            ),
+        ),
         section_divider(tr("环境和临时目录", "Envs and Temp"), Theme::GREEN),
         Line::raw(tr(
             "  Space 勾选或取消，c 预览勾选项，x 清空勾选",

@@ -1,0 +1,80 @@
+.port-tools .filter-btn > span:first-child {
+  max-width: 15em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.port-line {
+  grid-template-columns: 70px minmax(0, 2fr) minmax(100px, 1fr) minmax(90px, .82fr) 124px;
+}
+.grid-row.port-line {
+  min-height: 52px;
+  cursor: default;
+  user-select: text;
+}
+.port-number { color: var(--accent-fg); font-size: 14px; font-weight: 620; }
+.port-project .ic { color: var(--teal); flex-shrink: 0; }
+.port-project .cell-name span { color: var(--ink-2); font-weight: 450; }
+.port-path, .port-process .mono, .port-bind {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.port-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.port-bind { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.port-action-label { text-align: right; }
+.port-actions, .port-open {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.port-open {
+  font-size: 11.5px;
+  color: var(--accent-fg);
+  font-weight: 550;
+  text-decoration: none;
+  border-radius: 4px;
+  padding: 5px 4px;
+  gap: 4px;
+}
+.port-open:hover { background: var(--accent-soft); }
+.port-stop { color: var(--err); }
+@media (prefers-reduced-motion: no-preference) {
+  .port-stop[aria-busy="true"] .ic { animation: spin 0.85s linear infinite; }
+}
+.port-actions :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+@media (max-width: 680px) {
+  .grid-head.port-line { display: none; }
+  .grid-row.port-line {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "number project actions" "process process bind";
+    padding-block: 9px;
+    row-gap: 6px;
+  }
+  .port-number { grid-area: number; }
+  .port-project { grid-area: project; }
+  .port-project .ic { display: none; }
+  .port-process {
+    grid-area: process;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .port-process .mono { flex-shrink: 0; }
+  .port-bind { grid-area: bind; align-items: end; max-width: 35vw; }
+  .port-actions { grid-area: actions; gap: 2px; }
+  .port-actions .icon-btn, .port-open { min-width: 32px; height: 32px; }
+}
+@media (max-width: 440px) {
+  .grid-row.port-line {
+    grid-template-areas: "number project project" "process process actions" "bind bind bind";
+    row-gap: 2px;
+  }
+  .port-bind { align-items: start; max-width: 100%; flex-direction: row; gap: 6px; }
+}

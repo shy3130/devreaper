@@ -46,7 +46,8 @@ export function setFilter(value: string) {
 export function switchView(next: ViewId, initialFilter?: string) {
   const nextFilter =
     initialFilter ?? (next === 'allowlist' ? 'user' : next === 'settings' ? 'general' : 'all');
-  if (ui.activeView === next && ui.filterMode === nextFilter && !(next === 'sessions' && ui.usageKey)) return;
+  if (ui.activeView === next && ui.filterMode === nextFilter &&
+      !(next === 'sessions' && ui.usageKey) && !(next === 'ports' && ui.searchQuery)) return;
   const returnTo = inSettingsDetail() && next === 'settings' && nextFilter === 'general' ? ui.activeView : null;
   ui.usageKey = ui.selectedConvId = '';
   ui.projectTab = 'files';
@@ -67,7 +68,7 @@ export function switchView(next: ViewId, initialFilter?: string) {
   document.querySelector('.m-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (inSettingsDetail()) document.querySelector<HTMLElement>('.crumb-back')?.focus({ preventScroll: true });
   if (returnTo) document.querySelector<HTMLElement>(`.setting-link[data-view="${returnTo}"]`)?.focus();
-  if (next === 'overview') void refreshNow();
+  if (next === 'overview' || next === 'ports') void refreshNow();
   if (isHostView(next) && !ui.hostScan && !ui.hostScanning) {
     void runHostScan(false, true);
   } else if (next === 'sessions') {

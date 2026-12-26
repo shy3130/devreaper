@@ -11,12 +11,13 @@ use crate::platform::disk::{list_disks, path_dev_id, volume_key};
 use crate::platform::normalize_for_match;
 use crate::platform::process::ProcessSnapshot;
 use crate::platform::resources::{ProjectRoots, ResourceMonitor, ResourceReport};
-use crate::platform::service::{guard_status, guard_status_from, service_manager_label};
+use crate::platform::service::{guard_status_from, service_manager_label};
 use crate::scanner::SharedCaches;
+use crate::scanner::ports::{self, Listener};
 use crate::scanner::size::{SizeCache, has_allocated_bytes};
 use crate::scanner::tmp_scanner::configured_tmp_roots;
 use crate::session::ledger::{
-    AttributionConfidence, EnvSource, SessionAgent, SessionLedger, SessionStore, has_project_marker,
+    AttributionConfidence, EnvSource, SessionAgent, SessionLedger, SessionStore, find_project_root,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -180,6 +181,10 @@ pub(super) struct LiveState {
     #[serde(skip_serializing_if = "Option::is_none")]
     resources: Option<ResourceReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ports: Option<Vec<Listener>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ports_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_session_at: Option<BTreeMap<String, DateTime<Utc>>>,
     config_language: String,
     detected_language: String,
@@ -218,25 +223,8 @@ impl McpServer {
     }
 }
 
-/// Resolve a working directory for display only. The closest Git checkout
-/// wins over package manifests, including .git files in worktrees/submodules.
 fn session_project_root(workspace: &Path, home: &Path) -> PathBuf {
-    if !workspace.is_absolute() {
-        return workspace.to_owned();
-    }
-    let ancestors = || {
-        workspace
-            .ancestors()
-            .take_while(|dir| dir.parent().is_some() && *dir != home)
-    };
-    ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .or_else(|| {
-            ancestors().find(|dir| {
-                dir.join("pnpm-workspace.yaml").is_file() || dir.join("go.work").is_file()
-            })
-        })
-        .or_else(|| ancestors().find(|dir| has_project_marker(dir)))
+    find_project_root(workspace, home)
         .unwrap_or(workspace)
         .to_owned()
 }
@@ -351,7 +339,23 @@ pub(crate) struct LiveStateReader {
     resources: Arc<Mutex<ResourceMonitor>>,
 }
 
+#[derive(Default)]
+pub(super) struct LiveOptions {
+    pub include_sessions: bool,
+    pub fresh: bool,
+    pub include_resources: bool,
+    pub include_ports: bool,
+}
+
 impl LiveStateReader {
+    pub(super) fn sessions(&self) -> LiveState {
+        let options = LiveOptions {
+            include_sessions: true,
+            ..Default::default()
+        };
+        self.build(Config::load(), None, options)
+    }
+
     pub(crate) fn get_live_state(&self, args: &Value) -> Value {
         let cfg = Config::load();
         let lang = resolve_request_lang(args, &cfg);
@@ -360,12 +364,13 @@ impl LiveStateReader {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(Path::new);
-        let include_sessions = args.get("include_sessions") != Some(&Value::Bool(false));
-        let fresh = args.get("refresh_session_sizes") == Some(&Value::Bool(true));
-        let resources = args["include_resources"] == true;
-        let live = with_lang_override(lang, || {
-            self.build(cfg, workspace, include_sessions, fresh, resources)
-        });
+        let options = LiveOptions {
+            include_sessions: args["include_sessions"] != false,
+            fresh: args["refresh_session_sizes"] == true,
+            include_resources: args["include_resources"] == true,
+            include_ports: args["include_ports"] == true,
+        };
+        let live = with_lang_override(lang, || self.build(cfg, workspace, options));
         json!({
             "content": [{ "type": "text", "text": "ok" }],
             "structuredContent": live
@@ -376,10 +381,14 @@ impl LiveStateReader {
         &self,
         cfg: Config,
         workspace_filter: Option<&Path>,
-        include_sessions: bool,
-        fresh: bool,
-        include_resources: bool,
+        options: LiveOptions,
     ) -> LiveState {
+        let LiveOptions {
+            include_sessions,
+            fresh,
+            include_resources,
+            include_ports,
+        } = options;
         let now = Utc::now();
         let disks = list_disks();
         let primary = disks
@@ -577,14 +586,23 @@ impl LiveStateReader {
             ProjectRoots::new(&usage_projects, &home)
                 .last_activity(details.iter().flat_map(session_activity))
         });
-        let (gs, resources) = if include_resources {
-            let mut monitor = self.resources.lock().unwrap_or_else(|e| e.into_inner());
-            let (snapshot, processes) = ProcessSnapshot::capture_with_system();
-            let activity = include_sessions.then(|| details.iter().flat_map(session_activity));
-            let report = monitor.sample(&processes, &usage_projects, &home, activity);
-            (guard_status_from(&snapshot), Some(report))
-        } else {
-            (guard_status(), None)
+        let (gs, resources, ports, ports_error) = {
+            // Serialize counter reads as well as updates when collecting CPU deltas.
+            let monitor = include_resources
+                .then(|| self.resources.lock().unwrap_or_else(|e| e.into_inner()));
+            let (snapshot, processes) = ProcessSnapshot::capture_with_system(include_ports);
+            let guard = guard_status_from(&snapshot);
+            drop(snapshot);
+            let resources = monitor.map(|mut monitor| {
+                let activity = include_sessions.then(|| details.iter().flat_map(session_activity));
+                monitor.sample(&processes, &usage_projects, &home, activity)
+            });
+            let (ports, error) = match include_ports.then(|| ports::for_monitor(&processes)) {
+                Some(Ok(rows)) => (Some(rows), None),
+                Some(Err(error)) => (None, Some(error)),
+                None => (None, None),
+            };
+            (guard, resources, ports, error)
         };
         let mut sessions = Vec::with_capacity(details.len());
         if !include_sessions {
@@ -795,6 +813,8 @@ impl LiveStateReader {
         };
         LiveState {
             resources,
+            ports,
+            ports_error,
             last_session_at,
             generated_at: now.to_rfc3339(),
             config_language: cfg.language,

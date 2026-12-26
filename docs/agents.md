@@ -34,6 +34,23 @@ devreaper session show --json
 
 Codex sends `SessionStart` with the working directory. DevReaper pairs `PreToolUse` and `PostToolUse` for Bash commands by call ID. A post-only `apply_patch` event can associate a temporary file with a session but cannot measure its growth.
 
+## Open DevReaper from the Codex sidebar
+
+Select **DevReaper** in the desktop sidebar to open the full dashboard, or open it as a tab beside a conversation. Select **Ports** or press `P` to see local services. The panel runs independently of the web console.
+
+From the repository root, use Rust, Node.js and a Codex CLI with `codex plugin` support. Choose a new directory and keep it as the local marketplace source.
+
+```sh
+cargo build --release --locked
+node scripts/package-codex-panel.mjs "$HOME/.local/share/devreaper/codex-panel"
+codex plugin marketplace add "$HOME/.local/share/devreaper/codex-panel"
+codex plugin add devreaper@devreaper-local
+```
+
+If the entry is missing, fully quit and reopen the desktop app. Check installation with `codex plugin list --marketplace devreaper-local --json`. The plugin bundles a copy of the binary and uses `mcp --panel` to register [sidebar and thread entrypoints](https://developers.openai.com/plugins/build/extensions). The panel includes the existing cleanup, quarantine and settings controls. It adds no duplicate model tools or tracking hooks.
+
+To remove the panel, run `codex plugin remove devreaper@devreaper-local` followed by `codex plugin marketplace remove devreaper-local`. The existing `devreaper setup --target codex` integration stays in place.
+
 ## Supported clients
 
 Use the second column with `--target`. Run `devreaper setup --dry-run --json` to inspect the configuration paths and executable selected on your machine.

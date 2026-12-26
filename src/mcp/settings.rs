@@ -325,9 +325,7 @@ impl McpServer {
                     } else {
                         format!("Directory already in scan roots: {stored}")
                     };
-                    let state = self
-                        .live_reader()
-                        .build(Config::load(), None, true, false, false);
+                    let state = self.live_reader().sessions();
                     json!({
                         "content": [{ "type": "text", "text": msg }],
                         "structuredContent": {
@@ -360,9 +358,7 @@ impl McpServer {
                 } else {
                     format!("Removed extra scan root: {raw_path}")
                 };
-                let state = self
-                    .live_reader()
-                    .build(Config::load(), None, true, false, false);
+                let state = self.live_reader().sessions();
                 json!({
                     "content": [{ "type": "text", "text": msg }],
                     "structuredContent": {
