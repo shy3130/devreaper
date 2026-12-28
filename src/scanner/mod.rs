@@ -5,7 +5,9 @@ pub(crate) mod outputs;
 pub(crate) mod ports;
 pub mod runtime_detector;
 pub mod size;
+pub mod storage;
 pub mod tmp_scanner;
+pub mod worktrees;
 
 use crate::analyzer::{analyze_envs, tmp_policy::build_tmp_groups_with_stats};
 use crate::config::Config;

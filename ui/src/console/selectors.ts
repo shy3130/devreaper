@@ -136,7 +136,8 @@ export function filteredAllowlist(st: LiveState): AllowlistEntryView[] {
 
 export function visibleRowKeys(): string[] {
   if (!ui.live) return [];
-  if (ui.activeView === 'settings' || ui.activeView === 'overview' || ui.activeView === 'ports') return [];
+  if (ui.activeView === 'settings' || ui.activeView === 'overview' || ui.activeView === 'ports'
+    || ui.activeView === 'worktrees' || ui.activeView === 'storage') return [];
   if (ui.activeView === 'tmp') return filteredTmpEntries().map((t) => `tmp:${t.path}`);
   if (ui.activeView === 'envs') return filteredEnvs().map((e) => `env:${e.path}`);
   if (ui.activeView === 'caches') return filteredCaches().map((c) => `cache:${c.id}`);

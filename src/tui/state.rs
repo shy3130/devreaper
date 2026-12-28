@@ -27,16 +27,20 @@ pub enum Tab {
     Caches,
     Guard,
     Ports,
+    Worktrees,
+    Storage,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Overview,
         Tab::Envs,
         Tab::Temp,
         Tab::Caches,
         Tab::Guard,
         Tab::Ports,
+        Tab::Worktrees,
+        Tab::Storage,
     ];
 
     pub fn title(self) -> &'static str {
@@ -47,6 +51,8 @@ impl Tab {
             Self::Caches => tr("开发缓存", "Caches"),
             Self::Guard => tr("防爆守卫", "Guard"),
             Self::Ports => tr("端口", "Ports"),
+            Self::Worktrees => tr("Worktree", "Worktrees"),
+            Self::Storage => tr("重型资产", "Storage"),
         }
     }
 
@@ -58,6 +64,8 @@ impl Tab {
             Self::Caches => "✦",
             Self::Guard => "❖",
             Self::Ports => "⇄",
+            Self::Worktrees => "⎇",
+            Self::Storage => "⛁",
         }
     }
 
@@ -66,7 +74,7 @@ impl Tab {
     }
 
     pub fn key_hint(self) -> &'static str {
-        const DIGITS: [&str; Tab::ALL.len()] = ["1", "2", "3", "4", "5", "6"];
+        const DIGITS: [&str; Tab::ALL.len()] = ["1", "2", "3", "4", "5", "6", "7", "8"];
         DIGITS[self.index()]
     }
 
@@ -319,9 +327,11 @@ pub struct AppState {
     pub expanded_tmp_groups: HashSet<usize>,
     pub selected_tmp_ids: HashSet<String>,
 
-    // Caches and ports
+    // Caches, ports, worktrees and heavy storage
     pub cache_cursor: usize,
     pub(super) ports: super::ports::PortList,
+    pub(super) worktrees: super::worktrees::WorktreeList,
+    pub(super) storage: super::worktrees::StorageList,
 
     // Search & detail pane scrolling
     pub search_active: bool,
@@ -391,6 +401,8 @@ impl AppState {
             selected_tmp_ids: HashSet::new(),
             cache_cursor: 0,
             ports: Default::default(),
+            worktrees: Default::default(),
+            storage: Default::default(),
             search_active: false,
             search_query: String::new(),
             detail_scroll: 0,
@@ -450,6 +462,10 @@ impl AppState {
     pub fn on_tab_switched(&mut self) {
         if self.tab == Tab::Ports {
             self.ports.request_refresh();
+        } else if self.tab == Tab::Worktrees {
+            self.worktrees.request_refresh();
+        } else if self.tab == Tab::Storage {
+            self.storage.request_refresh();
         }
         self.search_active = false;
         self.hovered_disk = None;
@@ -1096,7 +1112,7 @@ impl AppState {
                     }
                 }
             }
-            Tab::Guard | Tab::Caches | Tab::Ports => {}
+            Tab::Guard | Tab::Caches | Tab::Ports | Tab::Worktrees | Tab::Storage => {}
         }
     }
 

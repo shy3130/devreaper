@@ -1,4 +1,5 @@
 import { refreshNow, runHostScan } from '../console/refresh.ts';
+import { loadHeavyStorage, loadWorktrees } from './worktrees.ts';
 import { inSettingsDetail, isHostView, pageScope } from '../console/selectors.ts';
 import { ui } from '../console/store.ts';
 import type { ProjectTab, ViewId } from '../console/types.ts';
@@ -69,6 +70,8 @@ export function switchView(next: ViewId, initialFilter?: string) {
   if (inSettingsDetail()) document.querySelector<HTMLElement>('.crumb-back')?.focus({ preventScroll: true });
   if (returnTo) document.querySelector<HTMLElement>(`.setting-link[data-view="${returnTo}"]`)?.focus();
   if (next === 'overview' || next === 'ports') void refreshNow();
+  if (next === 'worktrees') void loadWorktrees(false);
+  if (next === 'storage') void loadHeavyStorage(ui.heavyStorageDocker, false);
   if (isHostView(next) && !ui.hostScan && !ui.hostScanning) {
     void runHostScan(false, true);
   } else if (next === 'sessions') {

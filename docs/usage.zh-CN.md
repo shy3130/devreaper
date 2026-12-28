@@ -19,6 +19,8 @@ devreaper scan --json --compact
 | 只打印登录地址，不打开浏览器 | `devreaper ui --no-open` |
 | 首次启动时指定端口 | `devreaper ui --port 8765` |
 | 查看本机 TCP 监听端口和进程 | `devreaper ports` |
+| 审计关联 Git Worktree 及内嵌构建体积 | `devreaper worktree list` |
+| 只读透视本地 AI 模型、浏览器与容器虚拟盘占用 | `devreaper storage` |
 | 打开中文终端交互界面 | `devreaper --lang zh` |
 | 快速检查磁盘余量与隔离仓 | `devreaper check --fast --json` |
 | 同时检查临时目录与开发环境预算 | `devreaper check --with-envs --json` |
@@ -56,6 +58,33 @@ devreaper ports --workspace . --json
 只有能确认属于当前用户和已识别项目的进程才会显示「停止」。点击后请核对项目路径、进程号（PID）和该进程监听的全部端口，再点「确认停止」。按 Esc 可取消。在终端界面，按 `s` 查看影响，按 `y` 确认。确认在 60 秒后失效，进程或监听端口变化后也需重新确认。
 
 DevReaper 只请求选中的进程退出，不强制结束，也不连带停止子进程。共用端口的其他进程可能仍在监听，进程管理器也可能重启服务。Windows 上部分服务需要回到原终端停止。
+
+## 审计 Git Worktree
+
+多 Agent 并行开发经常在分支合并后留下大量关联 Git Worktree，每个目录里还拖着几 GB 的 `target`、`node_modules` 或 `.venv`。DevReaper 只审计关联工作树，绝不触碰主仓库目录：
+
+```sh
+devreaper worktree list                          # 审计默认扫描范围内的所有关联 Git Worktree
+devreaper worktree list --workspace . --json     # 仅审计当前仓库的关联 Worktree
+devreaper worktree clean                         # 预览可安全修剪或已合并干净的 Worktree（Dry-Run）
+devreaper worktree clean --min-idle-days 3       # 要求已合并 Worktree 至少闲置 3 天再列入预览
+devreaper worktree clean --only feature-x --apply
+```
+
+- **严格保护项**：主仓库目录、被 `git worktree lock` 锁定的目录、存在未提交或未跟踪改动的工作区、存在未合并提交（`ahead_count > 0`）的分支、包含本地 `.env` / `.env.*` 配置文件的工作树、白名单路径、活跃进程/打开文件占用目录，以及当前终端所在目录。
+- **绝不使用 `--force`**：执行 `worktree clean --apply` 前会再次复核全部安全条件，对干净且已完全合并的工作树调用不带 `--force` 的 `git worktree remove`，对目录已缺失的残留元数据调用 `git worktree prune`。
+
+## 重型资产只读透视
+
+本地 AI 模型权重、Playwright 浏览器运行时和容器虚拟磁盘为了避免误删，刻意不放入 `devreaper cache list`。如需一键看清这些重型资产实际占了多少空间，可运行只读命令：
+
+```sh
+devreaper storage                 # 只读透视 AI 模型、浏览器运行时与 OrbStack/Docker/Colima 实际分配空间
+devreaper storage --docker        # 显式追加 `docker system df` 只读明细（3 秒超时）
+devreaper storage --min-mb 0 --json
+```
+
+Unix 上按实际分配磁盘块统计，稀疏虚拟盘不会虚报占用。结果全部为只读展示，并附带各工具官方管理命令提示（如 `ollama rm`、`huggingface-cli delete-cache`、`docker builder prune`）。
 
 ## 预览与还原
 

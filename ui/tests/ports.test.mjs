@@ -28,7 +28,7 @@ test.beforeEach(() => {
 });
 
 test('ports preserve the numbered shortcuts and never inherit archive or cleanup rows', () => {
-  assert.deepEqual(mainViews.slice(-2), ['vault', 'ports']);
+  assert.deepEqual(mainViews.slice(-4), ['vault', 'ports', 'worktrees', 'storage']);
   assert.deepEqual(shortcutViews, ['overview', 'sessions', 'envs', 'tmp', 'caches', 'vault', 'allowlist', 'archives', 'settings']);
   ui.live = { ...machine, archives: [{ id: 'old' }] };
   assert.deepEqual(visibleRowKeys(), []);

@@ -937,6 +937,20 @@ pub fn render_help(f: &mut Frame, area: Rect, hits: &mut UiHits) {
                 "/ searches listeners, r refreshes, s reviews a process before stopping",
             ),
         ),
+        workspace(
+            Tab::Worktrees,
+            tr(
+                "/ 搜索关联工作树，r 重新审计，o 定位目录（回收请用 CLI 或网页控制台）",
+                "/ searches linked worktrees, r rescans, o reveals folder (clean via CLI or Web UI)",
+            ),
+        ),
+        workspace(
+            Tab::Storage,
+            tr(
+                "只读透视本地 AI 模型与容器虚拟盘，g 开关 Docker 明细，o 定位目录",
+                "Read-only AI models & VM disks, g toggles Docker df probe, o reveals folder",
+            ),
+        ),
         section_divider(tr("环境和临时目录", "Envs and Temp"), Theme::GREEN),
         Line::raw(tr(
             "  Space 勾选或取消，c 预览勾选项，x 清空勾选",

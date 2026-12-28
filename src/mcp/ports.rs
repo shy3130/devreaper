@@ -60,6 +60,125 @@ pub(crate) fn open_local_port(args: &Value) -> Value {
 }
 
 impl McpServer {
+    pub(super) fn tool_model_list_ports(&mut self, args: &Value) -> Value {
+        let workspace = match args
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let path = crate::config::expand_tilde(raw);
+                if !path.is_dir() {
+                    return app_err(&format!("Invalid workspace directory: {raw}"));
+                }
+                match path.canonicalize() {
+                    Ok(canon) => Some(canon),
+                    Err(err) => return app_err(&format!("{raw}: {err}")),
+                }
+            }
+            None => None,
+        };
+        let port_filter = match args.get("port") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0) {
+                Some(p) => Some(p),
+                None => return app_err("Invalid port number (expected integer 1..=65535)."),
+            },
+        };
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(50)
+            .clamp(1, 100) as usize;
+
+        let mut rows = match crate::scanner::ports::list() {
+            Ok(rows) => rows,
+            Err(err) => return app_err(&err),
+        };
+        rows.retain(|row| {
+            port_filter.is_none_or(|p| p == row.port)
+                && workspace.as_ref().is_none_or(|root| {
+                    row.cwd.as_deref().is_some_and(|path| {
+                        crate::platform::path_is_inside(std::path::Path::new(path), root)
+                    })
+                })
+        });
+
+        let mut per_project_ports: std::collections::BTreeMap<String, Vec<u16>> =
+            std::collections::BTreeMap::new();
+        for row in &rows {
+            if let Some(proj) = &row.project {
+                let entry = per_project_ports.entry(proj.clone()).or_default();
+                if !entry.contains(&row.port) {
+                    entry.push(row.port);
+                }
+            }
+        }
+        let duplicate_projects: Vec<Value> = per_project_ports
+            .iter()
+            .filter(|(_, ports)| ports.len() > 1)
+            .map(|(proj, ports)| {
+                json!({
+                    "project": crate::config::shorten_home(std::path::Path::new(proj)),
+                    "ports": ports,
+                    "count": ports.len()
+                })
+            })
+            .collect();
+
+        let total_count = rows.len();
+        let listeners: Vec<Value> = rows
+            .iter()
+            .take(limit)
+            .map(|r| {
+                json!({
+                    "port": r.port,
+                    "pid": r.pid,
+                    "addresses": r.addresses,
+                    "process": r.process,
+                    "cwd": r.cwd.as_deref().map(|p| crate::config::shorten_home(std::path::Path::new(p))),
+                    "project": r.project.as_deref().map(|p| crate::config::shorten_home(std::path::Path::new(p)))
+                })
+            })
+            .collect();
+
+        let text = if rows.is_empty() {
+            "No matching local TCP listeners found.".to_string()
+        } else {
+            let lines: Vec<String> = rows
+                .iter()
+                .take(15)
+                .map(|r| {
+                    let pid = r.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into());
+                    format!("- {} (PID {pid}, {}) in {}", r.endpoints(), r.process_label(), r.directory())
+                })
+                .collect();
+            let dup_note = if duplicate_projects.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nProjects with multiple listening ports: {}",
+                    duplicate_projects.len()
+                )
+            };
+            format!(
+                "Found {total_count} local TCP listener(s):\n{}{dup_note}",
+                lines.join("\n")
+            )
+        };
+
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": {
+                "total_count": total_count,
+                "truncated": total_count > limit,
+                "duplicate_projects": duplicate_projects,
+                "listeners": listeners
+            }
+        })
+    }
+
     pub(super) fn tool_stop_project_port(&mut self, args: &Value) -> Result<Value, String> {
         let invalid = || {
             tr(

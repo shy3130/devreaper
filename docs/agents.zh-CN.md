@@ -175,6 +175,7 @@ devreaper task run --name trial -- python3 experiment.py
 | 目标 | 工具 |
 | --- | --- |
 | 检查磁盘预算、占用和可复用环境 | `check_budget`、`scan_host`、`env_advise` |
+| 只读查看监听端口、Git Worktree 与重型模型/容器占用 | `list_ports`、`list_worktrees`、`inspect_storage` |
 | 预览清单，确认后移入隔离仓 | `preview_clean` 返回 `confirm_token`，交给 `quarantine_apply` |
 | 查看或还原隔离项 | `quarantine_vault` |
 | 保存和查找实验结果 | `archive_create`、`archive_search` |

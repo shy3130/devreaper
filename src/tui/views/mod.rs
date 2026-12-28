@@ -5,6 +5,7 @@ pub mod modals;
 pub mod overview;
 mod ports;
 pub mod temp;
+mod worktrees;
 
 use crate::domain::format_bytes;
 use crate::i18n::{is_zh, tr};
@@ -197,6 +198,8 @@ pub fn render_app(f: &mut Frame, state: &mut AppState) {
         Tab::Caches => caches::render(f, canvas, state),
         Tab::Guard => guard::render(f, canvas, state),
         Tab::Ports => ports::render(f, canvas, state),
+        Tab::Worktrees => worktrees::render_worktrees(f, canvas, state),
+        Tab::Storage => worktrees::render_storage(f, canvas, state),
     }
 
     render_slim_dock(f, rows[3], state);
@@ -281,7 +284,8 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
         Theme::PURPLE
     };
 
-    let compact_tabs = area.width < 114;
+    let compact_tabs = area.width < 136;
+    let tight_tabs = area.width < 114;
     let mut left_spans = vec![
         Span::raw(" "),
         Span::styled(
@@ -306,7 +310,7 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
         Span::raw("  "),
     ];
 
-    if area.width < 94 {
+    if tight_tabs {
         left_spans.truncate(3);
     }
     let mut x = area.x + left_spans.iter().map(Span::width).sum::<usize>() as u16;
@@ -319,14 +323,27 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
                 Tab::Caches => "缓存",
                 Tab::Guard => "守卫",
                 Tab::Ports => "端口",
+                Tab::Worktrees => "工作树",
+                Tab::Storage => "资产",
             }
-        } else if compact_tabs && tab == Tab::Overview {
-            "Home"
+        } else if compact_tabs {
+            match tab {
+                Tab::Overview => "Home",
+                Tab::Envs => "Envs",
+                Tab::Temp => "Temp",
+                Tab::Caches => "Cache",
+                Tab::Guard => "Guard",
+                Tab::Ports => "Ports",
+                Tab::Worktrees => "Trees",
+                Tab::Storage => "Disk",
+            }
         } else {
             tab.title()
         };
         let label = if tab == Tab::Guard && state.guard_status.running && !compact_tabs {
             format!(" {} {} ● ", tab.key_hint(), short_name)
+        } else if tight_tabs {
+            format!(" {}{} ", tab.key_hint(), short_name)
         } else {
             format!(" {} {} ", tab.key_hint(), short_name)
         };
@@ -354,7 +371,12 @@ fn render_top_bar(f: &mut Frame, area: Rect, state: &mut AppState) {
     }
 
     let left_needed = x.saturating_sub(area.x);
-    let left_w = left_needed.min(area.width.saturating_sub(16).max(20));
+    let min_right = if !is_busy && state.live_disks.len() > 1 {
+        22
+    } else {
+        16
+    };
+    let left_w = left_needed.min(area.width.saturating_sub(min_right).max(20));
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(left_w), Constraint::Min(10)])
@@ -662,6 +684,21 @@ fn render_slim_dock(f: &mut Frame, area: Rect, state: &mut AppState) {
                 ]);
                 hints
             }
+            Tab::Worktrees => vec![
+                ("↑↓", tr("选择", "Select")),
+                ("/", tr("搜索", "Search")),
+                ("r", tr("重新审计", "Rescan")),
+                ("o", tr("定位目录", "Reveal")),
+                ("q", tr("退出", "Quit")),
+            ],
+            Tab::Storage => vec![
+                ("↑↓", tr("选择", "Select")),
+                ("/", tr("搜索", "Search")),
+                ("g", tr("探测 Docker", "Docker df")),
+                ("r", tr("刷新", "Rescan")),
+                ("o", tr("定位目录", "Reveal")),
+                ("q", tr("退出", "Quit")),
+            ],
             Tab::Guard => {
                 let mut hints = Vec::new();
                 if !state.quarantine_items.is_empty() {

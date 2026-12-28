@@ -29,6 +29,7 @@ const styleSheets = [
   'src/styles/overview-responsive.css',
   'src/styles/projects.css',
   'src/styles/ports.css',
+  'src/styles/worktrees.css',
   'src/styles/cleanup-lists.css',
   'src/styles/management.css',
 ];

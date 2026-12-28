@@ -5,6 +5,9 @@ import {
 import { openUsage, setFilter, switchProjectTab, switchView } from '../actions/navigation.ts';
 import { askStopPort, confirmStopPort, openPort } from '../actions/ports.ts';
 import {
+  askCleanWorktrees, confirmCleanWorktrees, loadHeavyStorage, loadWorktrees,
+} from '../actions/worktrees.ts';
+import {
   pickProjectRoot, runManageProjectRoot, runSetLanguage, runToggleGuard, runUpdateConfig,
   setRootDraft, submitProjectRootDraft,
 } from '../actions/settings.ts';
@@ -33,8 +36,14 @@ export function onClick(ev: MouseEvent) {
     const action = actionEl.dataset.action;
 
     if (action === 'refresh') {
-      void refreshNow(false);
-      if (isHostView(ui.activeView) || ui.activeView === 'sessions') void runHostScan(ui.activeView !== 'sessions');
+      if (ui.activeView === 'worktrees') {
+        void loadWorktrees(true);
+      } else if (ui.activeView === 'storage') {
+        void loadHeavyStorage(ui.heavyStorageDocker, true);
+      } else {
+        void refreshNow(false);
+        if (isHostView(ui.activeView) || ui.activeView === 'sessions') void runHostScan(ui.activeView !== 'sessions');
+      }
     } else if (action === 'rescan-host') {
       void runHostScan(true);
     } else if (action === 'toggle-poll') {
@@ -189,6 +198,13 @@ export function onClick(ev: MouseEvent) {
       void askStopPort(Number(actionEl.dataset.pid), Number(actionEl.dataset.port), Number(actionEl.dataset.started));
     } else if (action === 'confirm-stop-port') {
       void confirmStopPort();
+    } else if (action === 'ask-clean-worktrees') {
+      const only = actionEl.dataset.only ? [actionEl.dataset.only] : undefined;
+      void askCleanWorktrees(only);
+    } else if (action === 'confirm-clean-worktrees') {
+      void confirmCleanWorktrees();
+    } else if (action === 'probe-docker-storage') {
+      void loadHeavyStorage(true, true);
     } else if (action === 'open-port' && actionEl.dataset.address) {
       const { pid, port, started, address } = actionEl.dataset;
       void openPort(Number(pid), Number(port), Number(started), address);

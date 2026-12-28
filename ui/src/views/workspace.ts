@@ -22,6 +22,7 @@ import { renderAllowlistView, renderArchivesView, renderVaultView } from './mana
 import { navigation, railItem, renderRailDisk } from './navigation.ts';
 import { renderOverviewView, volumeCountLabel } from './overview.ts';
 import { portSummary, renderPortsView } from './ports.ts';
+import { renderStorageView, renderWorktreesView, storageSummary, worktreeSummary } from './worktrees.ts';
 import { breadcrumb, renderSessionsView, usageTotals } from './projects.ts';
 import { usageProjectCount } from './session-details.ts';
 import { renderSettingsView } from './settings.ts';
@@ -200,6 +201,18 @@ export function render() {
         summary: portSummary(st),
       };
     }
+    if (ui.activeView === 'worktrees') {
+      return {
+        icon: icons.worktree(14), tone: 't-blue', title: tr('Git Worktrees', 'Git Worktrees'),
+        summary: worktreeSummary(),
+      };
+    }
+    if (ui.activeView === 'storage') {
+      return {
+        icon: icons.heavyStorage(14), tone: 't-amber', title: tr('重型资产透视', 'Heavy Storage'),
+        summary: storageSummary(),
+      };
+    }
     if (ui.activeView === 'vault') {
       const rows = filteredVaultItems(st);
       const total = ui.filterMode === 'all' && !ui.searchQuery.trim() ? st.quarantine_bytes : sumBytes(rows);
@@ -255,6 +268,8 @@ export function render() {
     ui.activeView === 'overview'
       ? renderOverviewView(st)
       : ui.activeView === 'ports' ? renderPortsView(st)
+      : ui.activeView === 'worktrees' ? renderWorktreesView()
+      : ui.activeView === 'storage' ? renderStorageView()
       : ui.activeView === 'tmp'
         ? renderTmpView()
         : ui.activeView === 'envs'
@@ -300,7 +315,7 @@ export function render() {
           </div>
           <div class="kbd-list">
             <div class="kbd-row"><span>${tr('概况 / 项目 / 环境 / 临时 / 缓存 / 隔离仓', 'Overview / Projects / Envs / Temp / Caches / Vault')}</span><span><kbd>1</kbd> – <kbd>6</kbd></span></div>
-            <div class="kbd-row"><span>${tr('查看监听端口', 'View listening ports')}</span><span><kbd>p</kbd></span></div>
+            <div class="kbd-row"><span>${tr('查看监听端口 / Worktrees / 重型资产', 'Ports / Worktrees / Heavy Storage')}</span><span><kbd>p</kbd> / <kbd>w</kbd> / <kbd>s</kbd></span></div>
             <div class="kbd-row"><span>${tr('保护白名单 / 实验归档', 'Allowlist / Archives')}</span><span><kbd>7</kbd> / <kbd>8</kbd></span></div>
             <div class="kbd-row"><span>${tr('设置', 'Settings')}</span><span><kbd>9</kbd> / <kbd>,</kbd></span></div>
             <div class="kbd-row"><span>${esc(tr('预览当前分类的清理项', 'Preview cleanup in the current category'))}</span><span><kbd>c</kbd></span></div>
@@ -322,7 +337,8 @@ export function render() {
   const behindDialog = modalOpen ? 'inert' : '';
   const nav = navigation(st, displayedScan, suggestions.total);
   const nested = Boolean(ui.usageGroup) || inSettingsDetail();
-  const hideInspector = ui.activeView === 'settings' || ui.activeView === 'overview' || ui.activeView === 'ports'
+  const hideInspector = ui.activeView === 'settings' || ui.activeView === 'overview'
+    || ui.activeView === 'ports' || ui.activeView === 'worktrees' || ui.activeView === 'storage'
     || (!keys.length && ['vault', 'allowlist', 'archives'].includes(ui.activeView))
     || (ui.activeView === 'sessions' && (!ui.usageGroup || ui.projectTab !== 'files' || (!keys.length && !ui.searchQuery.trim())));
   patchScreen(root, `<div class="shell ${hideInspector ? 'no-inspector' : ''}">

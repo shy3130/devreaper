@@ -175,6 +175,7 @@ A compatible client launches `devreaper mcp` over standard input and output. Try
 | Task | Tools |
 | --- | --- |
 | Inspect disk budgets, paths and reusable environments | `check_budget`, `scan_host`, `env_advise` |
+| Inspect local ports, Git worktrees and heavy storage (read-only) | `list_ports`, `list_worktrees`, `inspect_storage` |
 | Review a plan, then quarantine the approved items | `preview_clean` returns a `confirm_token` for `quarantine_apply` |
 | List or restore quarantined items | `quarantine_vault` |
 | Save selected experiment results and find them later | `archive_create`, `archive_search` |

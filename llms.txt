@@ -1,8 +1,8 @@
 # DevReaper
 
-> DevReaper tracks disk usage by project on macOS, Linux and Windows. Coding agents can reuse existing environments, isolate temporary files and archive results from long experiments.
+> DevReaper is a local runtime and disk guard for AI coding agents on macOS, Linux and Windows. Coding agents can reuse existing environments, audit linked Git worktrees and local listening ports, inspect heavy AI model/container footprints (read-only), isolate temporary files and archive results from long experiments.
 
-For a read-only disk summary, run `devreaper scan --json --compact`. To preview agent setup without changing client settings, run `devreaper setup --dry-run`.
+For a read-only disk summary, run `devreaper scan --json --compact`. Use `devreaper ports --workspace . --json`, `devreaper worktree list --json`, and `devreaper storage --json` for read-only port, worktree, and heavy-storage inspection. To preview agent setup without changing client settings, run `devreaper setup --dry-run`.
 
 Use `devreaper clean --target tmp --json` to preview temporary files eligible for cleanup. Review the paths with the user before adding `--apply`. Quarantined files still occupy disk space until they are purged.
 

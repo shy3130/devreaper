@@ -67,6 +67,12 @@ export const icons = {
   ports: (s = 14) => svg(
     `<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M7 8h10v6h-3v2h-4v-2H7zM10 8v2m4-2v2"/>`, s,
   ),
+  worktree: (s = 14) => svg(
+    `<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5.5-12 5.5"/>`, s,
+  ),
+  heavyStorage: (s = 14) => svg(
+    `<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6.5c0 1.66 3.58 3 8 3s8-1.34 8-3V5.5"/><path d="M4 12v6.5c0 1.66 3.58 3 8 3s8-1.34 8-3V12"/>`, s,
+  ),
   external: (s = 14) => svg(
     `<path d="M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M14 3h7v7M11 13 21 3"/>`, s,
   ),

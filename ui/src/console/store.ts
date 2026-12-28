@@ -5,7 +5,7 @@ import { createTransport } from '../transport.ts';
 import type { HostScanView } from '../volumes.ts';
 import type {
   Lang, LangPref, LiveState, PendingAction, ProjectTab, SmartCleanState, SortDir, SortField,
-  ViewId,
+  StorageReportView, ViewId, WorktreeReportView,
 } from './types.ts';
 
 export const transport = createTransport();
@@ -25,6 +25,15 @@ class ConsoleState {
   // keep reading hostScan, which stays empty until the new scan finishes.
   overviewPreview: HostScanView | null = null;
   hostScanning = false;
+
+  worktrees: WorktreeReportView | null = null;
+  worktreesLoading = false;
+  worktreesError: string | null = null;
+
+  heavyStorage: StorageReportView | null = null;
+  heavyStorageLoading = false;
+  heavyStorageError: string | null = null;
+  heavyStorageDocker = false;
 
   scanRound = visit - 1;
 

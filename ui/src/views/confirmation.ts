@@ -112,6 +112,28 @@ export function renderConfirmModal(): string {
       <button type="button" class="btn" data-action="cancel-pending">${tr('取消', 'Cancel')}</button>
       <button type="button" class="btn btn-danger" ${isBusy ? 'disabled' : ''} data-action="confirm-stop-port">
         ${tr('确认停止', 'Confirm stop')}</button>`;
+  } else if (act.kind === 'clean-worktrees') {
+    const { plan } = act.preview;
+    tone = 'warn';
+    iconHtml = icons.worktree(14);
+    title = tr(
+      `安全清理 ${plan.item_count} 个 Git Worktree？`,
+      `Safely clean ${plan.item_count} Git worktree(s)?`,
+    );
+    targetName = tr('仅移除已合并干净项 / 修剪缺失元数据', 'Clean merged worktrees & prune missing metadata only');
+    targetSize = fmtBytes(plan.total_reclaim_bytes);
+    const listHtml = plan.items.slice(0, 12).map(it => `<div class="wt-confirm-row">
+      <span class="mono">${esc(it.action === 'git worktree prune' ? '[prune] ' : '')}${esc(it.short_path)}</span>
+      <strong class="mono num">${fmtBytes(it.size_bytes)}</strong>
+    </div>`).join('') + (plan.items.length > 12 ? `<div class="wt-reason">… +${plan.items.length - 12}</div>` : '');
+    descHtml = `${esc(tr(
+      '执行前将再次校验无未提交改动、无未合并提交、无锁定、无 .env 且无活跃进程占用，且不使用 --force。',
+      'Re-verifies clean working tree, merged commits, unlocked, no .env files, and no active processes before running without --force.',
+    ))}<div class="wt-confirm-list">${listHtml}</div>`;
+    rightFoot = `
+      <button type="button" class="btn" data-action="cancel-pending">${esc(tr('取消', 'Cancel'))}</button>
+      <button type="button" class="btn btn-ok" ${isBusy ? 'disabled' : ''} data-action="confirm-clean-worktrees">
+        ${icons.clean(13)}${esc(tr('确认清理', 'Confirm clean'))}</button>`;
   } else if (act.kind === 'quarantine-tmp') {
     title = tr(`移入 ${rh}h 隔离仓`, `Move to ${rh}h Quarantine`);
     targetName = act.name;

@@ -28,10 +28,13 @@ If missing, inform the user and offer to install it via the one-line installer (
 
 1. **NEVER run bare `devreaper`** without a subcommand — bare `devreaper` opens a full-screen interactive TUI and will hang or fail in non-TTY agent shells.
 2. **Prefer native MCP tools when connected (`devreaper mcp`)**, otherwise use read-only CLI commands directly without confirmation:
-   - **MCP Tools (model-callable)**: `check_budget`, `scan_host`, `env_advise`, `preview_clean`, `quarantine_apply` (requires `confirm_token` + user approval), `quarantine_vault`, `archive_search`, `archive_create`, `clean_cache_safe`, `open_monitor`.
+   - **MCP Tools (model-callable)**: `check_budget`, `scan_host`, `env_advise`, `list_ports`, `list_worktrees`, `inspect_storage`, `preview_clean`, `quarantine_apply` (requires `confirm_token` + user approval), `quarantine_vault`, `archive_search`, `archive_create`, `clean_cache_safe`, `open_monitor`.
    - **CLI Read-Only**:
      - `devreaper check --json` / `devreaper check --fast --json` / `devreaper check --with-envs --json`
      - `devreaper env advise --workspace . --json` (pre-flight existing env & sibling git worktree duplicate check)
+     - `devreaper ports --workspace . --json` (check existing local TCP listeners before starting another dev server)
+     - `devreaper worktree list --json` / `devreaper worktree list --workspace . --json` (audit linked Git worktrees, dirty/merged status, and embedded env sizes)
+     - `devreaper storage --json` / `devreaper storage --docker --json` (read-only allocated-block footprint of AI models, browsers, and container VMs)
      - `devreaper scan --json --compact` (always prefer `--compact` to keep context tiny)
      - `devreaper archive list --json` / `devreaper archive search "<query>" --json` / `devreaper archive show <ID> --json`
      - `devreaper cache list --json`
@@ -76,7 +79,8 @@ If missing, inform the user and offer to install it via the one-line installer (
 ### A. Virtual Environment Reuse & Git Worktree Discipline
 - Before creating any new Python `.venv`, installing `node_modules`, or building Rust `target/` in a workspace or git worktree, call MCP `env_advise(workspace=".")` or run `devreaper env advise --workspace . --json`.
 - **Reuse existing project environments** (or `uv` / `pnpm` shared hardlink cache) whenever dependencies are compatible. Never spin up a throwaway `.venv` per trial.
-- In multi-agent **Git Worktree** setups, consider `--reuse-from PATH` for Cargo builds in trusted worktrees with matching inputs. Keep incompatible builds separate.
+- In multi-agent **Git Worktree** setups, consider `--reuse-from PATH` for Cargo builds in trusted worktrees with matching inputs. Keep incompatible builds separate. Use `list_worktrees` or `devreaper worktree list --json` to spot clean merged or missing worktrees; always preview with `devreaper worktree clean --json` and obtain user confirmation before adding `--apply`.
+- Before launching a local dev server, call `list_ports` or `devreaper ports --workspace . --json` to see whether a service for this workspace is already listening.
 - If `devreaper check --with-envs --json` warns that `total_envs` or `cleanable_envs` exceeded the soft limit, alert the user and propose cleaning stale/orphan environments before creating new ones.
 
 ### B. 3-Tier Data Placement Rule

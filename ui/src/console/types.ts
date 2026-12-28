@@ -8,12 +8,12 @@ import type { DiskView, HostTmpView } from '../volumes.ts';
 
 export type Lang = 'zh' | 'en';
 export type LangPref = 'auto' | 'zh' | 'en';
-export const mainViews = ['overview', 'sessions', 'envs', 'tmp', 'caches', 'vault', 'ports'] as const;
+export const mainViews = ['overview', 'sessions', 'envs', 'tmp', 'caches', 'vault', 'ports', 'worktrees', 'storage'] as const;
 export const views = [...mainViews, 'allowlist', 'archives', 'settings'] as const;
 export type MainView = typeof mainViews[number];
 export type ViewId = typeof views[number];
-// Ports uses P. Keep the established 1–9 shortcuts for the other views.
-export const shortcutViews = views.filter(view => view !== 'ports');
+// Ports uses P, Worktrees uses W, Storage uses S. Keep established 1–9 shortcuts unchanged.
+export const shortcutViews = views.filter(view => view !== 'ports' && view !== 'worktrees' && view !== 'storage');
 
 export type SortField = 'size' | 'name' | 'status' | 'time';
 export type SortDir = 'asc' | 'desc';
@@ -99,6 +99,134 @@ export interface StopPortPreview {
   shared_ports: number[];
 }
 
+export type WorktreeStatus = 'prunable' | 'merged' | 'active' | 'stale_unmerged' | 'protected';
+
+export interface WorktreeEmbeddedEnvView {
+  name: string;
+  kind: string;
+  path: string;
+  short_path: string;
+  size_bytes: number;
+}
+
+export interface WorktreeEntryView {
+  main_repo: string;
+  main_repo_short: string;
+  repo_name: string;
+  name: string;
+  path: string;
+  short_path: string;
+  branch: string | null;
+  detached: boolean;
+  head_sha: string | null;
+  exists: boolean;
+  prunable: boolean;
+  locked: boolean;
+  lock_reason: string | null;
+  dirty: boolean;
+  modified_count: number;
+  untracked_count: number;
+  local_env_files: string[];
+  ahead_count: number | null;
+  merged: boolean;
+  in_use: boolean;
+  active_pids: number[];
+  protected: boolean;
+  idle_days: number;
+  total_bytes: number;
+  env_bytes: number;
+  envs: WorktreeEmbeddedEnvView[];
+  status: WorktreeStatus;
+  cleanable: boolean;
+  reason: string;
+}
+
+export interface WorktreeReportView {
+  duration_ms: number;
+  stale_days: number;
+  repo_count: number;
+  worktree_count: number;
+  total_bytes: number;
+  env_bytes: number;
+  cleanable_count: number;
+  cleanable_bytes: number;
+  prunable_count: number;
+  merged_count: number;
+  protected_count: number;
+  worktrees: WorktreeEntryView[];
+}
+
+export interface WorktreeCleanItemView {
+  main_repo: string;
+  repo_name: string;
+  name: string;
+  path: string;
+  short_path: string;
+  branch: string | null;
+  status: WorktreeStatus;
+  action: string;
+  size_bytes: number;
+  env_bytes: number;
+  reason: string;
+}
+
+export interface WorktreeCleanPlanView {
+  dry_run: boolean;
+  item_count: number;
+  total_reclaim_bytes: number;
+  items: WorktreeCleanItemView[];
+  skipped: { repo_name: string; name: string; short_path: string; reason: string }[];
+}
+
+export interface WorktreeCleanPreview {
+  confirmation_id: string;
+  plan: WorktreeCleanPlanView;
+}
+
+export type StorageCategory = 'ai_models' | 'containers' | 'browser_runtimes';
+
+export interface StorageEntryView {
+  id: string;
+  category: StorageCategory;
+  name: string;
+  path: string;
+  short_path: string;
+  dev_id: number;
+  size_bytes: number;
+  file_count: number;
+  read_only: boolean;
+  manage_hint: string;
+  top_items?: { name: string; path: string; short_path: string; size_bytes: number }[];
+}
+
+export interface DockerDfItemView {
+  kind: string;
+  total_count: string;
+  active_count: string;
+  size_raw: string;
+  size_bytes: number;
+  reclaimable_raw: string;
+  reclaimable_bytes: number;
+  manage_hint: string;
+}
+
+export interface StorageReportView {
+  duration_ms: number;
+  read_only: boolean;
+  total_bytes: number;
+  ai_models_bytes: number;
+  containers_bytes: number;
+  browser_runtimes_bytes: number;
+  entries: StorageEntryView[];
+  docker?: {
+    available: boolean;
+    total_bytes: number;
+    reclaimable_bytes: number;
+    error?: string;
+    items: DockerDfItemView[];
+  };
+}
+
 export interface LiveState {
   ports?: PortListener[];
   ports_error?: string;
@@ -139,6 +267,7 @@ export type PendingAction =
   | EntryForm
   | RestoreBatch
   | { kind: 'stop-port'; preview: StopPortPreview }
+  | { kind: 'clean-worktrees'; preview: WorktreeCleanPreview }
   | { kind: 'remove-rule'; rule: AllowlistEntryView }
   | { kind: 'archive-files'; archive: ArchiveView; files?: { rel_path: string; size_bytes: number }[]; error?: string }
   | { kind: 'quarantine-tmp'; path: string; name: string; sizeBytes: number }

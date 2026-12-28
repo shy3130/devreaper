@@ -1,6 +1,7 @@
 import { volumeId } from '../volumes.ts';
 import { openSmartClean } from '../actions/cleanup.ts';
 import { openUsage, switchProjectTab, switchView } from '../actions/navigation.ts';
+import { loadHeavyStorage, loadWorktrees } from '../actions/worktrees.ts';
 import { isWideDesktop } from '../console/format.ts';
 import { refreshNow, runHostScan, selectDisk } from '../console/refresh.ts';
 import { inSettingsDetail, isHostView, visibleRowKeys } from '../console/selectors.ts';
@@ -123,12 +124,25 @@ export function onKeyDown(ev: KeyboardEvent) {
 
   if (ev.key === 'r') {
     ev.preventDefault();
+    if (ui.activeView === 'worktrees') {
+      void loadWorktrees(true);
+      return;
+    }
+    if (ui.activeView === 'storage') {
+      void loadHeavyStorage(ui.heavyStorageDocker, true);
+      return;
+    }
     void refreshNow(false);
     if (isHostView(ui.activeView) || ui.activeView === 'sessions') void runHostScan(ui.activeView !== 'sessions');
     return;
   }
 
-  const shortcut = ev.key.toLowerCase() === 'p' ? 'ports' : ev.key === ',' ? 'settings' : shortcutViews[Number(ev.key) - 1];
+  const keyLower = ev.key.toLowerCase();
+  const shortcut = keyLower === 'p' ? 'ports'
+    : keyLower === 'w' ? 'worktrees'
+    : keyLower === 's' ? 'storage'
+    : ev.key === ',' ? 'settings'
+    : shortcutViews[Number(ev.key) - 1];
   if (shortcut) {
     ev.preventDefault();
     switchView(shortcut);

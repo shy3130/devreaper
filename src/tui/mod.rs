@@ -3,6 +3,7 @@ pub mod state;
 pub mod theme;
 pub mod views;
 mod volumes;
+mod worktrees;
 
 use crate::cleaner::{
     PurgeSummary, QuarantineStore, RestoreSummary, backup_python_deps,
@@ -300,6 +301,10 @@ fn quarantine_notice(count: usize, bytes: u64) -> String {
 fn poll_async_workers(state: &mut AppState, workers: &mut AsyncWorkers) {
     if state.tab == Tab::Ports {
         state.ports.poll();
+    } else if state.tab == Tab::Worktrees {
+        state.worktrees.poll(&state.config);
+    } else if state.tab == Tab::Storage {
+        state.storage.poll();
     }
     if let Some(rx) = &workers.scan_rx {
         let mut finished = false;
@@ -797,6 +802,16 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent, workers: &mut AsyncWork
                     state.ports.cursor = idx;
                 }
             }
+            Tab::Worktrees => {
+                if idx < state.worktrees.visible().count() {
+                    state.worktrees.cursor = idx;
+                }
+            }
+            Tab::Storage => {
+                if idx < state.storage.visible().count() {
+                    state.storage.cursor = idx;
+                }
+            }
             Tab::Guard => {
                 if idx < state.quarantine_items.len() {
                     state.quarantine_cursor = idx;
@@ -1032,10 +1047,11 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
 
     // 2. 搜索输入模式
     if state.search_active {
-        let query = if state.tab == Tab::Ports {
-            &mut state.ports.query
-        } else {
-            &mut state.search_query
+        let query = match state.tab {
+            Tab::Ports => &mut state.ports.query,
+            Tab::Worktrees => &mut state.worktrees.query,
+            Tab::Storage => &mut state.storage.query,
+            _ => &mut state.search_query,
         };
         match key.code {
             KeyCode::Enter => {
@@ -1052,10 +1068,11 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             KeyCode::Char(ch) => query.push(ch),
             _ => return,
         }
-        if state.tab == Tab::Ports {
-            state.ports.cursor = 0;
-        } else {
-            state.clamp_cursors();
+        match state.tab {
+            Tab::Ports => state.ports.cursor = 0,
+            Tab::Worktrees => state.worktrees.cursor = 0,
+            Tab::Storage => state.storage.cursor = 0,
+            _ => state.clamp_cursors(),
         }
         return;
     }
@@ -1095,6 +1112,10 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
         KeyCode::Char('r' | 'R') => {
             if state.tab == Tab::Ports {
                 state.ports.request_refresh();
+            } else if state.tab == Tab::Worktrees {
+                state.worktrees.request_refresh();
+            } else if state.tab == Tab::Storage {
+                state.storage.request_refresh();
             } else {
                 trigger_rescan(state, workers);
             }
@@ -1133,7 +1154,12 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             state.set_toast(tr("已清空全部勾选", "Cleared all selections"), false);
             return;
         }
-        KeyCode::Char('/') if matches!(state.tab, Tab::Envs | Tab::Temp | Tab::Ports) => {
+        KeyCode::Char('/')
+            if matches!(
+                state.tab,
+                Tab::Envs | Tab::Temp | Tab::Ports | Tab::Worktrees | Tab::Storage
+            ) =>
+        {
             state.search_active = true;
             return;
         }
@@ -1180,6 +1206,40 @@ fn handle_key(state: &mut AppState, key: KeyEvent, workers: &mut AsyncWorkers) {
             KeyCode::Esc => {
                 state.ports.query.clear();
                 state.ports.cursor = 0;
+            }
+            KeyCode::Char('o' | 'O') => trigger_open_selected_in_fm(state),
+            _ => {}
+        },
+        Tab::Worktrees => match key.code {
+            KeyCode::Down | KeyCode::Char('j' | 'J') => move_cursor_down(state),
+            KeyCode::Up | KeyCode::Char('k' | 'K') => move_cursor_up(state),
+            KeyCode::Esc => {
+                state.worktrees.query.clear();
+                state.worktrees.cursor = 0;
+            }
+            KeyCode::Char('o' | 'O') => trigger_open_selected_in_fm(state),
+            _ => {}
+        },
+        Tab::Storage => match key.code {
+            KeyCode::Down | KeyCode::Char('j' | 'J') => move_cursor_down(state),
+            KeyCode::Up | KeyCode::Char('k' | 'K') => move_cursor_up(state),
+            KeyCode::Char('g' | 'G') => {
+                state.storage.toggle_docker_probe();
+                state.set_toast(
+                    if state.storage.include_docker {
+                        tr(
+                            "正在只读探测 Docker 镜像与构建缓存明细…",
+                            "Probing read-only Docker df breakdown…",
+                        )
+                    } else {
+                        tr("已关闭 Docker 实时探测", "Disabled Docker df probe")
+                    },
+                    false,
+                );
+            }
+            KeyCode::Esc => {
+                state.storage.query.clear();
+                state.storage.cursor = 0;
             }
             KeyCode::Char('o' | 'O') => trigger_open_selected_in_fm(state),
             _ => {}
@@ -1517,6 +1577,16 @@ fn move_cursor_down(state: &mut AppState) {
                 state.ports.cursor += 1;
             }
         }
+        Tab::Worktrees => {
+            if state.worktrees.cursor + 1 < state.worktrees.visible().count() {
+                state.worktrees.cursor += 1;
+            }
+        }
+        Tab::Storage => {
+            if state.storage.cursor + 1 < state.storage.visible().count() {
+                state.storage.cursor += 1;
+            }
+        }
         Tab::Guard => {
             let len = state.quarantine_items.len();
             if len > 0 && state.quarantine_cursor + 1 < len {
@@ -1551,6 +1621,8 @@ fn move_cursor_up(state: &mut AppState) {
             }
         }
         Tab::Ports => state.ports.cursor = state.ports.cursor.saturating_sub(1),
+        Tab::Worktrees => state.worktrees.cursor = state.worktrees.cursor.saturating_sub(1),
+        Tab::Storage => state.storage.cursor = state.storage.cursor.saturating_sub(1),
         Tab::Caches => state.cache_cursor = state.cache_cursor.saturating_sub(1),
         Tab::Guard => state.quarantine_cursor = state.quarantine_cursor.saturating_sub(1),
         Tab::Overview => {}
@@ -1794,6 +1866,12 @@ fn trigger_open_selected_in_fm(state: &mut AppState) {
             .ports
             .selected()
             .and_then(|p| p.cwd.as_ref().map(PathBuf::from)),
+        Tab::Worktrees => state
+            .worktrees
+            .selected()
+            .filter(|w| w.exists)
+            .map(|w| w.path.clone()),
+        Tab::Storage => state.storage.selected().map(|s| s.path.clone()),
         Tab::Caches => state.selected_cache().map(|c| c.path.clone()),
         Tab::Guard => state
             .quarantine_items
@@ -1935,12 +2013,14 @@ mod shortcut_tests {
             assert_eq!(tab.next(), Tab::ALL[(i + 1) % Tab::ALL.len()]);
             assert_eq!(tab.next().prev(), tab);
         }
-        for key in ['0', '7', 'c', 'u', '?'] {
+        for key in ['0', '9', 'c', 'u', '?'] {
             assert_eq!(Tab::from_key(key), None);
         }
         assert_eq!(Tab::from_key('4'), Some(Tab::Caches));
         assert_eq!(Tab::from_key('5'), Some(Tab::Guard));
         assert_eq!(Tab::from_key('6'), Some(Tab::Ports));
+        assert_eq!(Tab::from_key('7'), Some(Tab::Worktrees));
+        assert_eq!(Tab::from_key('8'), Some(Tab::Storage));
         for (lang, hint) in [
             (Lang::ZhCn, "[5 守卫] 按 u"),
             (Lang::En, "[5 Guard] Press u"),

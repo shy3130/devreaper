@@ -975,7 +975,7 @@ fn mcp_exposes_model_tools_prompts_and_archive_search() {
     .unwrap();
     assert!(init_resp["result"]["capabilities"]["prompts"].is_object());
 
-    // 2. tools/list exposes all 10 model-visible tools (no visibility=["app"])
+    // 2. tools/list exposes all 13 model-visible tools (no visibility=["app"])
     let tools_resp: Value = serde_json::from_str(
         &server
             .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
@@ -988,6 +988,9 @@ fn mcp_exposes_model_tools_prompts_and_archive_search() {
         "check_budget",
         "scan_host",
         "env_advise",
+        "list_ports",
+        "list_worktrees",
+        "inspect_storage",
         "preview_clean",
         "quarantine_apply",
         "quarantine_vault",

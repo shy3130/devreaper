@@ -354,4 +354,141 @@ impl McpServer {
             "structuredContent": report
         })
     }
+
+    pub(super) fn tool_model_list_worktrees(&mut self, args: &Value) -> Value {
+        use crate::scanner::worktrees::{WorktreeScanOptions, scan_worktrees};
+
+        let cfg = Config::load();
+        let workspace = match args
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let p = expand_tilde(raw);
+                if !p.exists() {
+                    return app_err(&format!("Workspace path does not exist: {raw}"));
+                }
+                Some(p)
+            }
+            None => None,
+        };
+        let stale_days = args
+            .get("stale_days")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(14)
+            .clamp(1, 365);
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(30)
+            .clamp(1, 100) as usize;
+
+        let report = scan_worktrees(
+            &cfg,
+            &WorktreeScanOptions {
+                workspace,
+                extra_roots: Vec::new(),
+                scan_home_wide: true,
+                stale_days,
+                check_open_files: true,
+            },
+        );
+
+        let items: Vec<Value> = report
+            .worktrees
+            .iter()
+            .take(limit)
+            .map(|w| {
+                json!({
+                    "repo": w.repo_name,
+                    "main_repo": w.main_repo_short,
+                    "name": w.name,
+                    "path": w.short_path,
+                    "branch": w.branch,
+                    "detached": w.detached,
+                    "status": w.status,
+                    "cleanable": w.cleanable,
+                    "merged": w.merged,
+                    "ahead_count": w.ahead_count,
+                    "dirty": w.dirty,
+                    "locked": w.locked,
+                    "in_use": w.in_use,
+                    "local_env_files": w.local_env_files,
+                    "idle_days": w.idle_days,
+                    "total_bytes": w.total_bytes,
+                    "env_bytes": w.env_bytes,
+                    "reason": w.reason
+                })
+            })
+            .collect();
+
+        let text = if report.worktree_count == 0 {
+            "No linked Git worktrees found.".to_string()
+        } else {
+            format!(
+                "Found {} linked worktree(s) across {} repo(s): {} total ({} embedded envs/builds); {} cleanable ({}). Run `devreaper worktree clean` in a terminal to preview removal.",
+                report.worktree_count,
+                report.repo_count,
+                format_bytes(report.total_bytes),
+                format_bytes(report.env_bytes),
+                report.cleanable_count,
+                format_bytes(report.cleanable_bytes),
+            )
+        };
+
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": {
+                "duration_ms": report.duration_ms,
+                "repo_count": report.repo_count,
+                "worktree_count": report.worktree_count,
+                "total_bytes": report.total_bytes,
+                "env_bytes": report.env_bytes,
+                "cleanable_count": report.cleanable_count,
+                "cleanable_bytes": report.cleanable_bytes,
+                "prunable_count": report.prunable_count,
+                "merged_count": report.merged_count,
+                "protected_count": report.protected_count,
+                "truncated": report.worktree_count > limit,
+                "worktrees": items
+            }
+        })
+    }
+
+    pub(super) fn tool_model_inspect_storage(&mut self, args: &Value) -> Value {
+        use crate::scanner::storage::{StorageScanOptions, scan_heavy_storage};
+
+        let min_mb = args
+            .get("min_mb")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10)
+            .min(102_400);
+        let include_docker = args
+            .get("include_docker")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let report = scan_heavy_storage(StorageScanOptions {
+            min_bytes: min_mb.saturating_mul(1024 * 1024),
+            include_docker,
+            top_items_limit: 5,
+        });
+
+        let text = format!(
+            "Heavy local storage (read-only, {}ms): {} total | AI models {} | containers/VMs {} | browser runtimes {} ({} store(s)). Use each store's official CLI to manage.",
+            report.duration_ms,
+            format_bytes(report.total_bytes),
+            format_bytes(report.ai_models_bytes),
+            format_bytes(report.containers_bytes),
+            format_bytes(report.browser_runtimes_bytes),
+            report.entries.len()
+        );
+
+        json!({
+            "content": [{ "type": "text", "text": text }],
+            "structuredContent": report
+        })
+    }
 }

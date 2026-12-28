@@ -8,6 +8,7 @@ mod model_scan;
 mod ports;
 mod quarantine;
 mod settings;
+mod worktrees;
 
 use catalog::{build_prompt_response, prompt_definitions, tool_definitions};
 use host_scan::MonitorScan;
@@ -60,6 +61,7 @@ pub struct McpServer {
     panel_tools: Option<Vec<Value>>,
     pending_plans: HashMap<String, CleanPlan>,
     pending_stop: Option<(String, crate::scanner::ports::StopPlan)>,
+    pending_worktree_clean: Option<worktrees::PendingWorktreeClean>,
     plan_seq: u64,
 }
 
@@ -76,6 +78,7 @@ impl McpServer {
             panel_tools: None,
             pending_plans: HashMap::new(),
             pending_stop: None,
+            pending_worktree_clean: None,
             plan_seq: 0,
         }
     }
@@ -299,6 +302,7 @@ impl McpServer {
                 | "set_language"
                 | "update_config"
                 | "manage_project_root"
+                | "clean_worktrees"
         ) {
             self.monitor_scan = None;
         }
@@ -331,6 +335,9 @@ impl McpServer {
             "archive_search" => self.tool_model_archive_search(args),
             "archive_create" => self.tool_model_archive_create(args),
             "clean_cache_safe" => self.tool_model_clean_cache_safe(args),
+            "list_ports" => self.tool_model_list_ports(args),
+            "list_worktrees" => self.tool_model_list_worktrees(args),
+            "inspect_storage" => self.tool_model_inspect_storage(args),
             // App-only UI RPCs
             "stop_project_port" => self.tool_stop_project_port(args).unwrap_or_else(|e| app_err(&e)),
             "get_host_scan" => {
@@ -358,6 +365,9 @@ impl McpServer {
             "install_agent_skill" => self.tool_install_agent_skill(args),
             "setup_agent" => self.tool_setup_agent(args),
             "get_skill_markdown" => self.tool_get_skill_markdown(),
+            "get_worktrees" => self.tool_get_worktrees(args),
+            "clean_worktrees" => self.tool_clean_worktrees(args),
+            "get_heavy_storage" => self.tool_get_heavy_storage(args),
             _ => json!({
                 "isError": true,
                 "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }]

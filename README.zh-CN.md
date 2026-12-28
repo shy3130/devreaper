@@ -5,7 +5,7 @@
 <h1 align="center">DevReaper</h1>
 
 <p align="center">
-  AI Agent 放手干重活，DevReaper 替你守硬盘、留成果。
+  多 AI 编程 Agent 的本机运行时与磁盘管家——跨 9+ 主流工具管好重复环境、废弃 Git Worktree、监听端口、重型临时盘与实验成果归档。
 </p>
 
 <p align="center">
@@ -28,9 +28,9 @@
 
 ## 为什么做 DevReaper
 
-用 Codex、Claude Code、Cursor 等 AI Agent / Harness 写代码、做金融策略/分析挖掘、跑实验或重构大项目，硬盘很快就会红。普通清理工具只列大目录，真正烦的是**不敢删**：怕删到活环境，更怕误删有价值的小成果。
+同时开着 **Codex、Claude Code、Cursor、OpenCode、Antigravity** 等多个 AI 编程工具并行干活，开发机很快就会失控：重复建出的 `.venv` / `node_modules` / `target` 越堆越多，分支合完的 **Git Worktree** 带着几 GB 构建产物留在盘里，忘了关的开发服务占着一堆端口，长任务塞满临时盘，本地 **AI 模型权重** 和 **容器虚拟盘** 也悄悄吃掉几十上百 GB。普通清盘工具只列大目录，既不懂活环境与 Worktree 安全边界，也不知道该先留住哪些小成果。
 
-**DevReaper 通过 Skill 与 MCP（配合会话 Hook），让 AI Agent 在对话里自动守卫磁盘**：跑长任务前主动查环境与历史归档能不能复用，跑完先把报告、指标等小成果核对归档，再把临时大文件安全移进可还原隔离仓。不接 AI，也能用自带 TUI 或网页单独清。
+**DevReaper 是面向多 Agent 开发场景的单文件离线 Rust 本机管家**：通过一键安装的 Skill、MCP（13 个工具 + 4 个提示词）与会话 Hook，让 Agent 主动复用已有环境、起服务前先查端口、审计 Git Worktree 与重型模型/容器占用、先把报告与指标归档，再把临时大文件安全移进可还原隔离仓。不接 AI，也能用自带 TUI 或网页控制台单独使用。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-zh-dark.png">
@@ -45,15 +45,16 @@
 
 | 对比点 | 普通磁盘清理工具（如 CleanMyMac / WinDirStat / `ncdu`） | DevReaper |
 | --- | --- | --- |
-| **什么时候介入** | 硬盘快满后手动扫一遍、手动挑目录删 | 直接融进 AI 对话：跑长任务前先查环境复用，跑完先归档再清理 |
-| **看不看得懂开发环境** | 只按目录体积和路径展示，不管谁在用 | 识别 12+ 开发栈，执行前实时重查进程、打开文件和定时任务 |
+| **什么时候介入** | 硬盘快满后手动扫一遍、手动挑目录删 | 直接融进多 Agent 工作流：复用环境、查端口与 Worktree、先归档再隔离 |
+| **看不看得懂开发环境** | 只按目录体积和路径展示，不管谁在用 | 识别 12+ 开发栈、Git Worktree 与本机监听端口，执行前实时重查进程、打开文件和定时任务 |
 | **小成果归档与多 Agent** | 不分大块临时文件和有价值的产出，也不知道是哪个 Agent 建的 | 先把报告、指标等小成果核对归档（默认单文件 ≤ 5 MiB，后续可检索复用），再隔离临时目录；多 Agent 共用目录只算一次 |
 | **删错了怎么办** | 多数直接删除或简单清缓存，不好恢复 | 默认移进同卷隔离仓（保留期可调）；删 Python 环境前自动备份依赖，不可还原缓存默认不勾选 |
 
 ## 核心亮点
 
-- **对话里直接用，成果归档可复用**：接入后在聊天里直接说查盘、做分析挖掘、跑长任务或预览清理，不用切出去手敲 `du` / `rm`。AI 会先查历史归档避免重复跑，发起任何清理都必须经过 `confirm_token` 人工确认，永久删除只能在本地界面操作；不接 AI 也能直接用 TUI 或网页单独操作。
-- **主流 AI Agent / Harness 一键适配**：一条 `devreaper setup` 写好 Skill、MCP（10 工具 + 4 提示词）和会话钩子/插件，改配置前自动留一份 `.devreaper.bak` 备份。已支持 **Codex、Claude Code、Cursor、OpenCode、Antigravity、Grok Build、Muse Code、Pi、DeepSeek Harness** 并持续扩展；本机账本只记路径与体积变化，不存对话和命令原文。
+- **对话里直接用，成果归档可复用**：接入后在聊天里直接查盘、查项目端口（`list_ports`）、审计 Git Worktree（`list_worktrees`）、只读透视本地模型与容器占用（`inspect_storage`）、托管长任务或预览清理，不用切出去手敲 `du` / `lsof` / `rm`。发起任何清理都必须经过 `confirm_token` 人工确认，永久删除只能在本地界面操作；不接 AI 也能直接用 TUI 或网页单独操作。
+- **主流 AI Agent / Harness 一键适配**：一条 `devreaper setup` 写好 Skill、MCP（13 工具 + 4 提示词）和会话钩子/插件，改配置前自动留一份 `.devreaper.bak` 备份。已支持 **Codex、Claude Code、Cursor、OpenCode、Antigravity、Grok Build、Muse Code、Pi、DeepSeek Harness** 并持续扩展；本机账本只记路径与体积变化，不存对话和命令原文。
+- **Git Worktree 安全回收 & 重型资产只读透视**：`devreaper worktree list` / `clean` 识别已合并或已缺失的关联工作树及其内嵌 `target`/`node_modules`/`.venv` 体积，严格保护有未提交改动、未合并提交、已锁定、含 `.env` 或活跃进程占用的工作树（不使用 `--force`）。`devreaper storage` 按真实分配磁盘块只读透视 HuggingFace、Ollama、LM Studio、Playwright、OrbStack、Docker、Colima 占用，绝不误删。
 - **五层防误删，不乱动活目录**：清理前先挡掉系统禁区和软链接，执行前实时重查活跃进程、打开文件和定时任务，跳过 60 秒内刚写入的目录；跨多块磁盘自动汇总，并去重 macOS 的 APFS 共享容器。
 - **单文件离线运行，覆盖 12+ 开发栈**：纯 Rust 编译，覆盖 Python、Node.js、Rust、Go、C/C++、Java、.NET、Flutter/Dart、Swift/Xcode、PHP、Ruby、CocoaPods 的环境、构建产物和临时目录，无需 Node.js 或 Rust 环境，不联网、不上传任何数据。
 
@@ -74,8 +75,9 @@ irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1
 ```
 
 <details>
-<summary>其他方式：指定版本 / 卸载 / 从源码编译</summary>
+<summary>其他方式：Homebrew Formula / 指定版本 / 卸载 / 从源码编译</summary>
 
+- **Homebrew（macOS / Linux）**：每次 GitHub Release 会自动基于 `SHA256SUMS.txt` 生成并附带带校验的 `devreaper.rb`（由 `scripts/generate_homebrew_formula.py` 生成），下载后可直接 `brew install --formula ./devreaper.rb`（配置 `HOMEBREW_TAP_TOKEN` 后也可在发版时自动同步至 Homebrew tap）。
 - **指定版本安装（macOS / Linux）**：`curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.2.0`
 - **卸载二进制（保留配置与数据）**：`curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall`
 - **从源码编译安装**（需要稳定版 [Rust 与 Cargo](https://rustup.rs/)）：
@@ -94,6 +96,8 @@ devreaper setup                                          # 一键接入（或用
 devreaper                                                # 打开全屏终端界面（TUI）
 devreaper ui                                             # 打开内置网页控制台（GUI，监听 127.0.0.1）
 devreaper ports                                          # 查看本机 TCP 监听端口、进程和工作目录
+devreaper worktree list                                  # 审计关联 Git Worktree 状态、安全锁与内嵌构建体积
+devreaper storage                                        # 只读透视本地 AI 模型、浏览器运行时与容器虚拟盘占用
 devreaper task run --name trial -- python3 experiment.py # 手动托管长任务：自动归档小成果，隔离临时文件
 ```
 
@@ -114,7 +118,7 @@ devreaper task run --name trial -- python3 experiment.py # 手动托管长任务
 
 ## 终端界面（TUI）
 
-运行 `devreaper` 打开全屏终端界面，支持鼠标与键盘操作：按 `d` 切换磁盘，`1`–`6` 切换概览、环境、临时目录、缓存、隔离仓与端口，`?` 查看帮助，`L` 切换语言，`q` 退出。
+运行 `devreaper` 打开全屏终端界面，支持鼠标与键盘操作：按 `d` 切换磁盘，`1`–`8` 切换概览、环境、临时目录、缓存、隔离仓、端口、Worktree 与重型资产，`?` 查看帮助，`L` 切换语言，`q` 退出。
 
 <img src="docs/images/tui-overview-zh.png" width="100%" alt="终端概览已选中最左侧的全部磁盘，右侧依次是 Main 和 Work SSD。合计可用 796.25 GiB，预计可释放 12.50 GiB。">
 
@@ -202,14 +206,14 @@ devreaper skill print                                   # 打印内置 SKILL.md 
 devreaper setup --target codex --hooks                  # 仅安装 Hook 自动追踪（也可单独传 --skill / --mcp）
 ```
 
-> 默认配置路径、环境变量（`CODEX_HOME`、`GROK_HOME`、`DSH_HOME`、`XDG_CONFIG_HOME`）与 10 个 MCP 工具说明详见 [AI 接入指南](docs/agents.zh-CN.md#支持的客户端)。
+> 默认配置路径、环境变量（`CODEX_HOME`、`GROK_HOME`、`DSH_HOME`、`XDG_CONFIG_HOME`）与 13 个 MCP 工具说明详见 [AI 接入指南](docs/agents.zh-CN.md#支持的客户端)。
 
 ## 文档与开发
 
 | 文档 | 内容 |
 | --- | --- |
-| [命令指南](docs/usage.zh-CN.md) | [12+ 生态扫描规则](docs/usage.zh-CN.md#扫描范围)、[预览与还原](docs/usage.zh-CN.md#预览与还原)、[实验归档](docs/usage.zh-CN.md#实验归档)、[后台守卫](docs/usage.zh-CN.md#后台守卫)、[配置与卸载](docs/usage.zh-CN.md#配置与卸载) |
-| [AI 接入指南](docs/agents.zh-CN.md) | [支持的 AI 客户端](docs/agents.zh-CN.md#支持的客户端)、[10 个 MCP 工具](docs/agents.zh-CN.md#让-agent-调用工具)、[托管长任务](docs/agents.zh-CN.md#托管长任务)、[统计口径](docs/agents.zh-CN.md#统计口径)、[本机数据](docs/agents.zh-CN.md#本机数据) |
+| [命令指南](docs/usage.zh-CN.md) | [12+ 生态扫描规则](docs/usage.zh-CN.md#扫描范围)、[Git Worktree 与重型资产透视](docs/usage.zh-CN.md#审计-git-worktree)、[预览与还原](docs/usage.zh-CN.md#预览与还原)、[实验归档](docs/usage.zh-CN.md#实验归档)、[后台守卫](docs/usage.zh-CN.md#后台守卫)、[配置与卸载](docs/usage.zh-CN.md#配置与卸载) |
+| [AI 接入指南](docs/agents.zh-CN.md) | [支持的 AI 客户端](docs/agents.zh-CN.md#支持的客户端)、[13 个 MCP 工具](docs/agents.zh-CN.md#让-agent-调用工具)、[托管长任务](docs/agents.zh-CN.md#托管长任务)、[统计口径](docs/agents.zh-CN.md#统计口径)、[本机数据](docs/agents.zh-CN.md#本机数据) |
 | [贡献指南](CONTRIBUTING.zh-CN.md) | 本地编译测试、[DCO 1.1](DCO) 逐次签名与 [CLA v1.0](CLA.md#简体中文) PR 确认流程 |
 | [llms.txt](llms.txt) | 供 AI 编程助手快速索引仓库文档与 [SKILL.md](skills/devreaper/SKILL.md) |
 

@@ -248,16 +248,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: release-assets
           merge-multiple: true
-      - name: Consolidate SHA256SUMS
+      - name: Consolidate SHA256SUMS & generate Homebrew formula
         run: |
-          cd release-assets
-          cat *.sha256 | tr -d '\r' | sort -k2 > SHA256SUMS.txt
-          ls -lh
+          (cd release-assets && cat *.sha256 | tr -d '\r' | sort -k2 > SHA256SUMS.txt)
+          python3 scripts/generate_homebrew_formula.py \
+            --version "${GITHUB_REF_NAME}" \
+            --checksums release-assets/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --out release-assets/devreaper.rb
+          ls -lh release-assets
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
@@ -266,3 +271,24 @@ jobs:
             release-assets/*.zip
             release-assets/*.sha256
             release-assets/SHA256SUMS.txt
+            release-assets/devreaper.rb
+      - name: Update Homebrew tap (optional)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'shy3130/homebrew-tap' }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic Homebrew tap push (devreaper.rb is attached to the release)."
+            exit 0
+          fi
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" tap-repo
+          mkdir -p tap-repo/Formula
+          cp release-assets/devreaper.rb tap-repo/Formula/devreaper.rb
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- Formula/devreaper.rb || [ -n "$(git status --porcelain -- Formula/devreaper.rb)" ]; then
+            git add Formula/devreaper.rb
+            git commit -s -m "devreaper ${GITHUB_REF_NAME}"
+            git push origin HEAD
+          fi

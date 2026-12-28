@@ -5,7 +5,7 @@
 <h1 align="center">DevReaper</h1>
 
 <p align="center">
-  Let AI agents run heavy jobs. DevReaper guards your disk and keeps your findings.
+  One local runtime &amp; disk guard for AI coding agents — tame duplicate envs, stale Git worktrees, stray ports, and heavy scratch across 9+ tools.
 </p>
 
 <p align="center">
@@ -28,9 +28,9 @@
 
 ## Why DevReaper
 
-Running long tasks with AI agents and harnesses like Codex, Claude Code, or Cursor (coding, quant strategies, data mining, experiments, large refactors) fills up your drive fast. General cleaners only list big folders, but the real problem is **not knowing what's safe to delete** without breaking live environments or losing small findings.
+Running multiple AI coding agents and harnesses in parallel — **Codex, Claude Code, Cursor, OpenCode, Antigravity**, and more — quickly turns a dev machine messy: duplicate `.venv` / `node_modules` / `target` folders pile up, merged **Git worktrees** stay behind with gigabytes of build artifacts, stray dev servers keep old ports busy, and long experiments fill your drive while hiding where local **AI models** and **container VMs** consume space. General disk cleaners only list big folders; they do not understand live dev stacks, worktree safety, or which small findings to preserve.
 
-**DevReaper equips AI agents with a built-in Skill, MCP tools, and session hooks to guard your disk automatically**: before long runs your agent checks reusable environments and past archives; afterward it verifies and archives reports, metrics, and small outputs first, then moves bulky scratch into a reversible quarantine vault. Without AI, the built-in TUI and web UI work standalone too.
+**DevReaper is a single offline Rust control plane for multi-agent development**: via one-command Skill, MCP (13 tools + 4 prompts), and session hooks, agents reuse environments, check active project ports before spawning servers, inspect Git worktrees and heavy model/container footprints, archive small experiment findings first, and move bulky scratch into a reversible quarantine vault. Without AI, the built-in TUI and web console work standalone too.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-en-dark.png">
@@ -45,15 +45,16 @@ Running long tasks with AI agents and harnesses like Codex, Claude Code, or Curs
 
 | | General disk cleaners (CleanMyMac / WinDirStat / `ncdu`) | DevReaper |
 | --- | --- | --- |
-| **When it helps** | After the disk fills up, via manual scanning and deleting | Built into your agent chat: checks reuse before long runs, archives results, then cleans scratch |
-| **Dev stack awareness** | Shows paths and sizes without knowing what is actively running | Understands 12+ dev stacks and re-checks live processes, open files, and scheduled tasks right before moving |
+| **When it helps** | After the disk fills up, via manual scanning and deleting | Built into your agent workflow: reuses envs, audits Git worktrees and ports, archives findings, then quarantines scratch |
+| **Dev stack awareness** | Shows paths and sizes without knowing what is actively running | Understands 12+ dev stacks, Git worktrees, local TCP listeners, and re-checks live processes, open files, and scheduled tasks right before moving |
 | **Small outputs & multi-agent** | Cannot separate bulky temp files from useful findings or track which agent created them | Verifies and archives small outputs first (default ≤ 5 MiB/file, searchable in later chats), then quarantines scratch; counts shared folders once |
 | **Safety net** | Often deletes directly or clears caches permanently | Moves items to a same-volume quarantine vault (configurable TTL), backs up Python deps, and leaves irreversible caches unchecked by default |
 
 ## Highlights
 
-- **Use it right inside chat, and reuse archived findings**: Ask your agent to audit disk space, run data analysis or long jobs, or preview cleanup instead of juggling `du` and `rm` by hand. The agent checks past archives first to avoid re-running work, every MCP cleanup requires a human `confirm_token`, permanent purge stays UI-only, and the TUI/web UI work standalone without AI.
-- **One-command setup for major AI agents & harnesses**: `devreaper setup` installs the Skill, MCP server (10 tools + 4 prompts), and tracking hooks/plugins while backing up edited configs to `.devreaper.bak`. Supports **Codex, Claude Code, Cursor, OpenCode, Antigravity, Grok Build, Muse Code, Pi, and DeepSeek Harness** (and growing); the local ledger tracks paths and sizes only, never prompts or raw commands.
+- **Use it right inside chat, and reuse archived findings**: Ask your agent to audit disk space, inspect local ports (`list_ports`), check linked Git worktrees (`list_worktrees`), inspect AI model/container footprints (`inspect_storage`), run managed long jobs, or preview cleanup instead of juggling `du`, `lsof`, and `rm` by hand. Every MCP cleanup requires a human `confirm_token`, permanent purge stays UI-only, and the TUI/web UI work standalone without AI.
+- **One-command setup for major AI agents & harnesses**: `devreaper setup` installs the Skill, MCP server (13 tools + 4 prompts), and tracking hooks/plugins while backing up edited configs to `.devreaper.bak`. Supports **Codex, Claude Code, Cursor, OpenCode, Antigravity, Grok Build, Muse Code, Pi, and DeepSeek Harness** (and growing); the local ledger tracks paths and sizes only, never prompts or raw commands.
+- **Safe Git worktree cleanup & heavy-storage visibility**: `devreaper worktree list` / `clean` finds merged or missing linked worktrees and their embedded `target`/`node_modules`/`.venv` footprint while strictly protecting dirty, locked, unmerged, `.env`-bearing, or active worktrees (runs `git worktree remove` without `--force`). `devreaper storage` gives read-only allocated-block visibility into HuggingFace, Ollama, LM Studio, Playwright, OrbStack, Docker, and Colima without touching them.
 - **5-layer live safety checks**: Blocks OS paths and symlinks, re-checks active processes, open files, and scheduled tasks right before moving anything, and skips directories written in the last 60s. Multi-volume views automatically deduplicate macOS APFS shared containers.
 - **Single offline binary across 12+ stacks**: Native Rust binary covering Python, Node.js, Rust, Go, C/C++, Java, .NET, Flutter/Dart, Swift/Xcode, PHP, Ruby, and CocoaPods environments, builds, and temp runs, with no Node.js or Rust toolchain required and zero telemetry.
 
@@ -74,8 +75,9 @@ irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1
 ```
 
 <details>
-<summary>More options: pin a version / uninstall / build from source</summary>
+<summary>More options: Homebrew formula / pin a version / uninstall / build from source</summary>
 
+- **Homebrew (macOS / Linux)**: Each GitHub Release attaches a verified `devreaper.rb` formula (generated from `SHA256SUMS.txt` via `scripts/generate_homebrew_formula.py`). Download `devreaper.rb` from the release page and run `brew install --formula ./devreaper.rb` (or publish it to a Homebrew tap via the workflow's optional `HOMEBREW_TAP_TOKEN` hook).
 - **Pin a release (macOS / Linux)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.2.0`
 - **Uninstall binary (keeps config & data)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall`
 - **Build from source** (requires stable [Rust and Cargo](https://rustup.rs/)):
@@ -94,6 +96,8 @@ devreaper setup                                          # One-click connect (or
 devreaper                                                # Open full-screen terminal UI (TUI)
 devreaper ui                                             # Open built-in web console (GUI, 127.0.0.1)
 devreaper ports                                          # Show local TCP listeners, processes and working directories
+devreaper worktree list                                  # Audit linked Git worktrees, safety locks and embedded envs
+devreaper storage                                        # Read-only footprint of AI models, browsers and VM disks
 devreaper task run --name trial -- python3 experiment.py # Run a managed job: archive results, isolate scratch
 ```
 
@@ -114,7 +118,7 @@ devreaper task run --name trial -- python3 experiment.py # Run a managed job: ar
 
 ## Terminal UI (TUI)
 
-Run `devreaper` for a keyboard- and mouse-friendly full-screen terminal UI: press `d` to switch volumes, `1`–`6` for Overview, Envs, Temp, Caches, Guard, and Ports, `?` for help, `L` for language, and `q` to quit.
+Run `devreaper` for a keyboard- and mouse-friendly full-screen terminal UI: press `d` to switch volumes, `1`–`8` for Overview, Envs, Temp, Caches, Guard, Ports, Worktrees, and Heavy Storage, `?` for help, `L` for language, and `q` to quit.
 
 <img src="docs/images/tui-overview-en.png" width="100%" alt="Terminal Overview with All volumes selected to the left of Main and Work SSD. Together they have 796.25 GiB free. The cleanup estimate is 12.50 GiB.">
 
@@ -203,14 +207,14 @@ devreaper skill print                                   # Print built-in SKILL.m
 devreaper setup --target codex --hooks                  # Install hooks only (also supports --skill or --mcp alone)
 ```
 
-> See [AI agent setup](docs/agents.md#supported-clients) for default config paths, environment overrides (`CODEX_HOME`, `GROK_HOME`, `DSH_HOME`, `XDG_CONFIG_HOME`), and all 10 MCP tools.
+> See [AI agent setup](docs/agents.md#supported-clients) for default config paths, environment overrides (`CODEX_HOME`, `GROK_HOME`, `DSH_HOME`, `XDG_CONFIG_HOME`), and all 13 MCP tools.
 
 ## Docs & development
 
 | Guide | What's inside |
 | --- | --- |
-| [CLI guide](docs/usage.md) | [12+ stack scan rules](docs/usage.md#scan-coverage), [preview & restore](docs/usage.md#preview-and-restore), [experiment archives](docs/usage.md#experiment-archives), [background guard](docs/usage.md#background-guard), [config & uninstall](docs/usage.md#configuration-and-uninstall) |
-| [AI agent setup](docs/agents.md) | [Supported AI clients](docs/agents.md#supported-clients), [10 MCP tools](docs/agents.md#tools-for-agents), [managed experiments](docs/agents.md#managed-experiments), [accounting rules](docs/agents.md#how-usage-is-counted), [local data](docs/agents.md#local-data) |
+| [CLI guide](docs/usage.md) | [12+ stack scan rules](docs/usage.md#scan-coverage), [Git worktrees & heavy storage](docs/usage.md#audit-git-worktrees), [preview & restore](docs/usage.md#preview-and-restore), [experiment archives](docs/usage.md#experiment-archives), [background guard](docs/usage.md#background-guard), [config & uninstall](docs/usage.md#configuration-and-uninstall) |
+| [AI agent setup](docs/agents.md) | [Supported AI clients](docs/agents.md#supported-clients), [13 MCP tools](docs/agents.md#tools-for-agents), [managed experiments](docs/agents.md#managed-experiments), [accounting rules](docs/agents.md#how-usage-is-counted), [local data](docs/agents.md#local-data) |
 | [Contributing](CONTRIBUTING.md) | Local builds, [DCO 1.1](DCO) commit sign-offs, and [CLA v1.0](CLA.md) PR acceptance |
 | [llms.txt](llms.txt) | Machine-friendly repository index & [SKILL.md](skills/devreaper/SKILL.md) for coding agents |
 

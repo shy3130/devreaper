@@ -19,6 +19,8 @@ devreaper scan --json --compact
 | Print the private login URL without opening a browser | `devreaper ui --no-open` |
 | Choose a port on first launch | `devreaper ui --port 8765` |
 | List local TCP listeners and processes | `devreaper ports` |
+| Audit linked Git worktrees and embedded env sizes | `devreaper worktree list` |
+| Inspect AI models, browsers and VM disks (read-only) | `devreaper storage` |
 | Use the interactive terminal in English | `devreaper --lang en` |
 | Check free disk space and quarantine quickly | `devreaper check --fast --json` |
 | Include temp and environment budgets | `devreaper check --with-envs --json` |
@@ -56,6 +58,33 @@ In the web console and Codex panel, open **Ports** below **Quarantine**. Copy th
 **Stop** is available only for eligible processes running under your account in a recognized project. Check the project path, process ID (PID), and all ports the process listens on, then select **Confirm stop**. Press Esc to cancel. In the terminal interface, press `s` to review and `y` to confirm. Review again if 60 seconds pass or the process or listeners change.
 
 DevReaper requests that only the selected process exit. It never forces termination or signals the whole process tree. Other processes may keep a shared port open, and a supervisor may restart the service. On Windows you may need to stop a service from the terminal that started it.
+
+## Audit Git worktrees
+
+Multi-agent workflows frequently leave behind linked Git worktrees carrying gigabytes of `target`, `node_modules`, or `.venv` directories. DevReaper inspects linked worktrees across your workspaces (never targeting the main checkout):
+
+```sh
+devreaper worktree list                          # Audit all linked Git worktrees across configured roots
+devreaper worktree list --workspace . --json     # Audit only this repository's linked worktrees
+devreaper worktree clean                         # Dry-run preview of prunable & clean merged worktrees
+devreaper worktree clean --min-idle-days 3       # Require merged worktrees to be idle at least 3 days
+devreaper worktree clean --only feature-x --apply
+```
+
+- **Always protected**: main checkouts, `git worktree lock` entries, dirty or untracked worktrees, worktrees with unmerged commits ahead of the main checkout (`ahead_count > 0`), worktrees containing local `.env` / `.env.*` files, whitelisted paths, active processes, open file handles, and the current working directory.
+- **Zero `--force` removal**: `worktree clean --apply` re-verifies every safety check right before running `git worktree remove` (without `--force`) for clean merged worktrees and `git worktree prune` for missing worktree directories.
+
+## Heavy local storage (read-only)
+
+Local AI model weights, Playwright browsers, and container VM disks are intentionally excluded from `devreaper cache list` so they are never mixed into automated cleanup. To see where gigabytes are allocated without modifying anything, run:
+
+```sh
+devreaper storage                 # Read-only allocated-block footprint (AI models, browsers, OrbStack/Docker/Colima)
+devreaper storage --docker        # Also include a read-only `docker system df` breakdown (3s timeout)
+devreaper storage --min-mb 0 --json
+```
+
+Measurements use allocated filesystem blocks on Unix so sparse VM disk images never inflate totals. Each entry lists the official CLI command (`ollama rm`, `huggingface-cli delete-cache`, `docker builder prune`, etc.) for manual management.
 
 ## Preview and restore
 

@@ -514,6 +514,59 @@ pub(super) fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "list_ports",
+            "title": "List Local TCP Listening Ports",
+            "description": "Read-only snapshot of local TCP listeners grouped by process and port, with working directories and project roots (never returns process command-line arguments). Use before starting a dev server to reuse existing servers or spot duplicate project listeners.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional directory path to filter listeners working inside it" },
+                    "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Optional TCP port filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 }
+                }
+            }
+        },
+        {
+            "name": "list_worktrees",
+            "title": "Audit Linked Git Worktrees",
+            "description": "Read-only audit of linked Git worktrees across repositories or one workspace: reports branch, dirty/merged status, active process locks, local .env protection, total bytes, and embedded env/build sizes. Never removes files.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace path to audit only that repository's linked worktrees" },
+                    "stale_days": { "type": "integer", "minimum": 1, "maximum": 365, "default": 14 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 30 }
+                }
+            }
+        },
+        {
+            "name": "inspect_storage",
+            "title": "Inspect Heavy Local AI Model & Container Footprint",
+            "description": "Strictly read-only footprint audit of local AI model stores (HuggingFace, Ollama, LM Studio, ModelScope, PyTorch), Playwright browsers, and container/VM disks (OrbStack, Docker, Colima) using allocated disk blocks. Docker CLI probing runs only when include_docker=true.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "min_mb": { "type": "integer", "minimum": 0, "maximum": 102400, "default": 10 },
+                    "include_docker": { "type": "boolean", "default": false, "description": "Set true to explicitly probe `docker system df` (read-only, 3s timeout)" }
+                }
+            }
+        },
+        {
             "name": "install_agent_skill",
             "title": "Install or Update DevReaper Agent Skill",
             "description": "Install or refresh DevReaper's built-in SKILL.md into one or all detected local AI agent skill directories.",
@@ -563,6 +616,55 @@ pub(super) fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            },
+            "_meta": {
+                "ui": { "visibility": ["app"] }
+            }
+        },
+        {
+            "name": "get_worktrees",
+            "title": "Audit Linked Git Worktrees (UI)",
+            "description": "Scan linked Git worktrees across configured roots and return status, protection reasons, and embedded env sizes for the Console UI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stale_days": { "type": "integer", "minimum": 1, "maximum": 365 },
+                    "locale": { "type": "string" }
+                }
+            },
+            "_meta": {
+                "ui": { "visibility": ["app"] }
+            }
+        },
+        {
+            "name": "clean_worktrees",
+            "title": "Preview or Execute Safe Worktree Cleanup (UI)",
+            "description": "Preview cleanable merged/prunable Git worktrees or confirm a previously previewed cleanup plan (never uses --force).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["preview", "confirm"] },
+                    "only": { "type": "array", "items": { "type": "string" } },
+                    "confirmation_id": { "type": "string" },
+                    "locale": { "type": "string" }
+                },
+                "required": ["action"]
+            },
+            "_meta": {
+                "ui": { "visibility": ["app"] }
+            }
+        },
+        {
+            "name": "get_heavy_storage",
+            "title": "Inspect Heavy Local Storage Footprint (UI)",
+            "description": "Read-only allocated-block footprint of local AI models, Playwright browsers, and container/VM disks. Probing Docker runs only when include_docker=true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "min_mb": { "type": "integer", "minimum": 0, "maximum": 102400 },
+                    "include_docker": { "type": "boolean" },
+                    "locale": { "type": "string" }
+                }
             },
             "_meta": {
                 "ui": { "visibility": ["app"] }

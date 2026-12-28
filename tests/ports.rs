@@ -247,6 +247,42 @@ fn open_local_port_rejects_invalid_or_missing_identity_without_launching_a_brows
     assert!(missing["structuredContent"].get("fallback_host").is_none());
 }
 
+#[test]
+fn mcp_list_ports_finds_workspace_listeners_flags_duplicates_and_hides_args() {
+    use devreaper::mcp::McpServer;
+
+    let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let p1 = l1.local_addr().unwrap().port();
+    let p2 = l2.local_addr().unwrap().port();
+
+    let mut server = McpServer::default_server();
+
+    let invalid = server.call_tool("list_ports", &json!({ "port": 0 }));
+    assert_eq!(invalid["isError"], true);
+
+    let single = server.call_tool("list_ports", &json!({ "workspace": ".", "port": p1 }));
+    assert!(single.get("isError").is_none());
+    let rows = single["structuredContent"]["listeners"].as_array().unwrap();
+    let hit = rows
+        .iter()
+        .find(|r| r["port"] == p1 && r["pid"] == std::process::id())
+        .unwrap();
+    assert!(hit.as_object().unwrap().keys().all(|k| matches!(
+        k.as_str(),
+        "port" | "pid" | "addresses" | "process" | "cwd" | "project"
+    )));
+
+    let all_ws = server.call_tool("list_ports", &json!({ "workspace": "." }));
+    let dups = all_ws["structuredContent"]["duplicate_projects"]
+        .as_array()
+        .unwrap();
+    assert!(dups.iter().any(|d| {
+        let ports = d["ports"].as_array().unwrap();
+        ports.contains(&json!(p1)) && ports.contains(&json!(p2))
+    }));
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn panel_answers_ping_during_launch_and_rechecks_before_host_fallback() {

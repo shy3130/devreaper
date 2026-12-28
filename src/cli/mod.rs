@@ -66,6 +66,10 @@ pub enum Commands {
     Process(ProcessArgs),
     /// Show local TCP listening ports, their processes and working directories
     Ports(PortsArgs),
+    /// Audit linked Git worktrees across repositories and safely clean merged/prunable ones
+    Worktree(WorktreeArgs),
+    /// Read-only footprint inspection for local AI models, browser runtimes, and container/VM disks
+    Storage(StorageArgs),
     /// Lightweight background disk guard daemon (auto-reap old temp runs + low disk alerts)
     Guard(GuardArgs),
     /// Manage configuration, whitelists, and policy thresholds (~/.config/devreaper/config.toml)
@@ -100,6 +104,71 @@ pub struct PortsArgs {
     /// Only show listeners on this TCP port
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
     pub port: Option<u16>,
+    /// Output machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct WorktreeArgs {
+    #[command(subcommand)]
+    pub action: WorktreeSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorktreeSubcommand {
+    /// List linked Git worktrees with branch, dirty/merged status, active locks, and embedded env sizes
+    List {
+        /// Inspect linked worktrees for the Git repository containing this workspace
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Scan specific root directories instead of default project roots (repeatable)
+        #[arg(long = "path")]
+        paths: Vec<PathBuf>,
+        /// Do not scan other home folders outside configured project_roots
+        #[arg(long)]
+        no_home_wide: bool,
+        /// Idle threshold in days to flag unmerged worktrees as stale (default: 14)
+        #[arg(long, default_value_t = 14)]
+        stale_days: u64,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Safely prune missing worktree metadata and remove clean, fully-merged linked worktrees (Dry-Run by default; pass --apply to execute)
+    Clean {
+        /// Scope cleanup to the Git repository containing this workspace
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Scan specific root directories instead of default project roots (repeatable)
+        #[arg(long = "path")]
+        paths: Vec<PathBuf>,
+        /// Do not scan other home folders outside configured project_roots
+        #[arg(long)]
+        no_home_wide: bool,
+        /// Filter to worktrees matching repo name, worktree name, branch, or path substring (repeatable)
+        #[arg(long = "only", value_name = "NAME_OR_BRANCH")]
+        only: Vec<String>,
+        /// Require merged worktrees to be idle at least N days before removing (default: 0)
+        #[arg(long, default_value_t = 0)]
+        min_idle_days: u64,
+        /// Execute cleanup (Dry-Run preview only when omitted)
+        #[arg(long)]
+        apply: bool,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct StorageArgs {
+    /// Minimum allocated size in MiB to include (default: 10; pass 0 to list all non-empty stores)
+    #[arg(long, default_value_t = 10)]
+    pub min_mb: u64,
+    /// Explicitly query `docker system df` (read-only, 3s timeout) for live image/build-cache breakdown
+    #[arg(long)]
+    pub docker: bool,
     /// Output machine-readable JSON
     #[arg(long)]
     pub json: bool,
@@ -575,6 +644,8 @@ pub fn run_command(cmd: Commands) -> Result<i32, String> {
         Commands::Restore(args) => cmd_restore(args).map(|()| 0),
         Commands::Archive(args) => cmd_archive(args).map(|()| 0),
         Commands::Ports(args) => cmd_ports(args).map(|()| 0),
+        Commands::Worktree(args) => cmd_worktree(args).map(|()| 0),
+        Commands::Storage(args) => cmd_storage(args).map(|()| 0),
         Commands::Process(args) => cmd_process(args).map(|()| 0),
         Commands::Guard(args) => cmd_guard(args).map(|()| 0),
         Commands::Config(args) => cmd_config(args).map(|()| 0),
@@ -2739,4 +2810,331 @@ fn print_scan_report(report: &ScanReport) {
         }
     }
     println!();
+}
+
+fn cmd_worktree(args: WorktreeArgs) -> Result<(), String> {
+    use crate::scanner::worktrees::{
+        WorktreeScanOptions, execute_worktree_clean, plan_worktree_clean, scan_worktrees,
+    };
+
+    let cfg = Config::load();
+    match args.action {
+        WorktreeSubcommand::List {
+            workspace,
+            paths,
+            no_home_wide,
+            stale_days,
+            json,
+        } => {
+            if let Some(ws) = &workspace
+                && !ws.exists()
+            {
+                return Err(format!(
+                    "{}: {}",
+                    tr("无效工作目录", "Invalid workspace"),
+                    ws.display()
+                ));
+            }
+            let report = scan_worktrees(
+                &cfg,
+                &WorktreeScanOptions {
+                    workspace,
+                    extra_roots: paths,
+                    scan_home_wide: !no_home_wide,
+                    stale_days,
+                    check_open_files: true,
+                },
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            if report.worktrees.is_empty() {
+                println!(
+                    "{}",
+                    tr(
+                        "未发现关联的 Git Worktree。",
+                        "No linked Git worktrees found."
+                    )
+                );
+                return Ok(());
+            }
+            if is_zh() {
+                println!(
+                    "◆ Git Worktree 审计（{} ms）· {} 个仓库 · {} 个 Worktree · 总占 {}（内含环境/构建 {}）· 可安全回收 {} 项 ({})\n",
+                    report.duration_ms,
+                    report.repo_count,
+                    report.worktree_count,
+                    format_bytes(report.total_bytes),
+                    format_bytes(report.env_bytes),
+                    report.cleanable_count,
+                    format_bytes(report.cleanable_bytes),
+                );
+            } else {
+                println!(
+                    "◆ Git Worktree Audit ({} ms) · {} repo(s) · {} worktree(s) · {} total ({} envs/builds) · {} cleanable ({})\n",
+                    report.duration_ms,
+                    report.repo_count,
+                    report.worktree_count,
+                    format_bytes(report.total_bytes),
+                    format_bytes(report.env_bytes),
+                    report.cleanable_count,
+                    format_bytes(report.cleanable_bytes),
+                );
+            }
+            for wt in &report.worktrees {
+                let branch = wt
+                    .branch
+                    .as_deref()
+                    .or(wt.head_sha.as_deref())
+                    .unwrap_or("detached");
+                let marker = if wt.cleanable { "✓" } else { "·" };
+                println!(
+                    "  {marker} {:>10}  {}  {}  [{}]  {}",
+                    format_bytes(wt.total_bytes),
+                    pad_right(wt.status.label(), 18),
+                    pad_right(&format!("{}/{}", wt.repo_name, wt.name), 26),
+                    branch,
+                    wt.short_path
+                );
+                println!("      ↳ {}", wt.reason);
+            }
+            if report.cleanable_count > 0 {
+                println!(
+                    "\n{}",
+                    tr(
+                        "提示：运行 `devreaper worktree clean` 预览回收计划，确认后再加 `--apply` 执行。",
+                        "Tip: Run `devreaper worktree clean` to preview cleanup, then add `--apply` after review."
+                    )
+                );
+            }
+            Ok(())
+        }
+        WorktreeSubcommand::Clean {
+            workspace,
+            paths,
+            no_home_wide,
+            only,
+            min_idle_days,
+            apply,
+            json,
+        } => {
+            if let Some(ws) = &workspace
+                && !ws.exists()
+            {
+                return Err(format!(
+                    "{}: {}",
+                    tr("无效工作目录", "Invalid workspace"),
+                    ws.display()
+                ));
+            }
+            let report = scan_worktrees(
+                &cfg,
+                &WorktreeScanOptions {
+                    workspace,
+                    extra_roots: paths,
+                    scan_home_wide: !no_home_wide,
+                    stale_days: 14,
+                    check_open_files: true,
+                },
+            );
+            let plan = plan_worktree_clean(&report, &only, min_idle_days);
+            if !apply {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?
+                    );
+                    return Ok(());
+                }
+                if plan.items.is_empty() {
+                    println!(
+                        "{}",
+                        tr(
+                            "预览结果：没有可安全回收的 Git Worktree（脏工作区、未合并提交、锁定、含 .env 或被占用的均已保护）。",
+                            "Dry-run preview: 0 cleanable Git worktrees (dirty, unmerged, locked, .env-bearing and active worktrees are protected)."
+                        )
+                    );
+                    return Ok(());
+                }
+                if is_zh() {
+                    println!(
+                        "◆ Git Worktree 清理预览（Dry-Run）：{} 项可安全回收，预计释放 {}（跳过受保护 {} 项）\n",
+                        plan.item_count,
+                        format_bytes(plan.total_reclaim_bytes),
+                        plan.skipped.len()
+                    );
+                } else {
+                    println!(
+                        "◆ Git Worktree Cleanup Preview (Dry-Run): {} item(s), {} total ({} protected/skipped)\n",
+                        plan.item_count,
+                        format_bytes(plan.total_reclaim_bytes),
+                        plan.skipped.len()
+                    );
+                }
+                for item in &plan.items {
+                    println!(
+                        "  {:>10}  {:<19}  {}  ({})",
+                        format_bytes(item.size_bytes),
+                        item.action,
+                        item.short_path,
+                        item.reason
+                    );
+                }
+                println!(
+                    "\n{}",
+                    tr(
+                        "核对无误后请追加 `--apply` 执行（不使用 `--force`，Git 会再次校验无未提交改动）。",
+                        "Review paths above and re-run with `--apply` to execute (runs without `--force`)."
+                    )
+                );
+                return Ok(());
+            }
+
+            let outcome = execute_worktree_clean(&plan, &cfg);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
+                );
+                return if outcome.ok {
+                    Ok(())
+                } else {
+                    Err(outcome.errors.join("; "))
+                };
+            }
+            if is_zh() {
+                println!(
+                    "✓ Git Worktree 清理完成：移除 {} 个 · 修剪元数据 {} 个 · 运行时保护跳过 {} 个 · 失败 {} 个 · 释放 {}",
+                    outcome.removed_count,
+                    outcome.pruned_count,
+                    outcome.skipped_runtime,
+                    outcome.failed,
+                    format_bytes(outcome.reclaimed_bytes)
+                );
+            } else {
+                println!(
+                    "✓ Git Worktree cleanup complete: {} removed · {} pruned · {} skipped at runtime · {} failed · {} reclaimed",
+                    outcome.removed_count,
+                    outcome.pruned_count,
+                    outcome.skipped_runtime,
+                    outcome.failed,
+                    format_bytes(outcome.reclaimed_bytes)
+                );
+            }
+            for err in &outcome.errors {
+                eprintln!("  ! {err}");
+            }
+            if outcome.ok {
+                Ok(())
+            } else {
+                Err(outcome.errors.join("; "))
+            }
+        }
+    }
+}
+
+fn cmd_storage(args: StorageArgs) -> Result<(), String> {
+    use crate::scanner::storage::{StorageScanOptions, scan_heavy_storage};
+
+    let report = scan_heavy_storage(StorageScanOptions {
+        min_bytes: args.min_mb.saturating_mul(1024 * 1024),
+        include_docker: args.docker,
+        top_items_limit: 5,
+    });
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if report.entries.is_empty() && report.docker.is_none() {
+        println!(
+            "{}",
+            tr(
+                "未发现大于阈值的本地 AI 模型、浏览器运行时或容器虚拟盘占用（只读透视）。",
+                "No local AI model stores, browser runtimes or container VM disks found above the threshold (read-only)."
+            )
+        );
+        return Ok(());
+    }
+    if is_zh() {
+        println!(
+            "◆ 重型资产占用只读透视（{} ms · 按真实分配磁盘块计，绝不自动删除）\n  合计 {} · AI 模型 {} · 容器/虚拟盘 {} · 浏览器运行时 {}\n",
+            report.duration_ms,
+            format_bytes(report.total_bytes),
+            format_bytes(report.ai_models_bytes),
+            format_bytes(report.containers_bytes),
+            format_bytes(report.browser_runtimes_bytes),
+        );
+    } else {
+        println!(
+            "◆ Heavy Local Storage Footprint ({} ms · read-only, allocated disk blocks)\n  Total {} · AI models {} · Containers/VMs {} · Browser runtimes {}\n",
+            report.duration_ms,
+            format_bytes(report.total_bytes),
+            format_bytes(report.ai_models_bytes),
+            format_bytes(report.containers_bytes),
+            format_bytes(report.browser_runtimes_bytes),
+        );
+    }
+    for entry in &report.entries {
+        println!(
+            "  {:>10}  {}  {}  {}",
+            format_bytes(entry.size_bytes),
+            pad_right(entry.category.label(), 16),
+            pad_right(&entry.name, 22),
+            entry.short_path
+        );
+        for child in &entry.top_items {
+            println!("      · {:>10}  {}", format_bytes(child.size_bytes), child.name);
+        }
+        println!(
+            "      ↳ {}: {}",
+            tr("官方管理命令", "Manage with"),
+            entry.manage_hint
+        );
+    }
+    if let Some(docker) = &report.docker {
+        println!();
+        if docker.available {
+            if is_zh() {
+                println!(
+                    "[Docker 实时明细] 总占 {} · 可安全回收 {}",
+                    format_bytes(docker.total_bytes),
+                    format_bytes(docker.reclaimable_bytes)
+                );
+            } else {
+                println!(
+                    "[Docker Live Breakdown] {} total · {} reclaimable",
+                    format_bytes(docker.total_bytes),
+                    format_bytes(docker.reclaimable_bytes)
+                );
+            }
+            for item in &docker.items {
+                println!(
+                    "  {:<15} {:>10}  ({}: {})  ↳ {}",
+                    item.kind,
+                    item.size_raw,
+                    tr("可回收", "reclaimable"),
+                    item.reclaimable_raw,
+                    item.manage_hint
+                );
+            }
+        } else if let Some(err) = &docker.error {
+            println!("  [Docker] {err}");
+        }
+    } else {
+        println!(
+            "\n{}",
+            tr(
+                "提示：如需查看 Docker 镜像与构建缓存细分，请追加 `--docker`（只读查询 `docker system df`）。",
+                "Tip: Pass `--docker` to include a read-only `docker system df` breakdown."
+            )
+        );
+    }
+    Ok(())
 }
