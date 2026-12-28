@@ -8,6 +8,7 @@
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:browser": "cargo build --locked --bin devreaper && node --test --test-reporter=spec e2e/browser.test.mjs",
     "dev": "node build.mjs --watch"
   },
   "dependencies": {
@@ -15,7 +16,9 @@
     "morphdom": "2.7.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "esbuild": "^0.25.0",
+    "playwright-core": "1.66.1",
     "typescript": "5.9.3"
   }
 }

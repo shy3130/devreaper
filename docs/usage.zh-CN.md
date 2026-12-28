@@ -192,4 +192,6 @@ npm --prefix ui run build
 cargo build --release --locked
 ```
 
+Windows 持续集成还会运行 `npm --prefix ui run test:browser`。本地复测需要安装 Chrome，供 Playwright 操作面板。成功用例会在系统默认浏览器中打开一个临时本机页面。其余用例用隔离的启动器模拟失败、服务关闭和超时，不修改系统默认浏览器。
+
 macOS 或 Linux 可以运行 `./dev-ui.sh` 监听文件变化。脚本用 `DEVREAPER_APP_HTML` 启动独立预览。只预览时请省略 `--rebuild`，这个选项还会覆盖 `~/.local/bin/devreaper`。

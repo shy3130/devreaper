@@ -192,4 +192,6 @@ npm --prefix ui run build
 cargo build --release --locked
 ```
 
+Windows CI also runs `npm --prefix ui run test:browser`. To run it locally, install Chrome for Playwright to drive the panel. The success case opens a temporary local page in your system's default browser. The other cases use an isolated launcher to test fallback, listener shutdown, and timeout without changing the default browser.
+
 On macOS or Linux, `./dev-ui.sh` runs a watch build and a separate local preview using `DEVREAPER_APP_HTML`. Its `--rebuild` option also replaces `~/.local/bin/devreaper`. Omit that option for a preview.

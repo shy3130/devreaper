@@ -57,6 +57,21 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/install.ps1), [ref]$null, [ref]$errors)
           if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
       - run: cargo test --locked
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install browser test dependencies
+        if: runner.os == 'Windows'
+        working-directory: ui
+        run: npm ci --ignore-scripts
+      - name: Windows default browser and panel fallback E2E
+        if: runner.os == 'Windows'
+        working-directory: ui
+        timeout-minutes: 4
+        run: npm run test:browser
 
   build-release:
     name: Build (${{ matrix.target }})
