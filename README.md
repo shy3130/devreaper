@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1
 <summary>More options: Homebrew formula / pin a version / uninstall / build from source</summary>
 
 - **Homebrew (macOS / Linux)**: Each GitHub Release attaches a verified `devreaper.rb` formula (generated from `SHA256SUMS.txt` via `scripts/generate_homebrew_formula.py`). Download `devreaper.rb` from the release page and run `brew install --formula ./devreaper.rb` (or publish it to a Homebrew tap via the workflow's optional `HOMEBREW_TAP_TOKEN` hook).
-- **Pin a release (macOS / Linux)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.2.0`
+- **Pin a release (macOS / Linux)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.3.0`
 - **Uninstall binary (keeps config & data)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall`
 - **Build from source** (requires stable [Rust and Cargo](https://rustup.rs/)):
 

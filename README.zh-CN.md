@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1
 <summary>其他方式：Homebrew Formula / 指定版本 / 卸载 / 从源码编译</summary>
 
 - **Homebrew（macOS / Linux）**：每次 GitHub Release 会自动基于 `SHA256SUMS.txt` 生成并附带带校验的 `devreaper.rb`（由 `scripts/generate_homebrew_formula.py` 生成），下载后可直接 `brew install --formula ./devreaper.rb`（配置 `HOMEBREW_TAP_TOKEN` 后也可在发版时自动同步至 Homebrew tap）。
-- **指定版本安装（macOS / Linux）**：`curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.2.0`
+- **指定版本安装（macOS / Linux）**：`curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.3.0`
 - **卸载二进制（保留配置与数据）**：`curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall`
 - **从源码编译安装**（需要稳定版 [Rust 与 Cargo](https://rustup.rs/)）：
 

@@ -1,6 +1,6 @@
 {
   "name": "devreaper.tracking",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "title": "DevReaper",
   "description": "Track local development files and provide planning guidance for managed jobs.",
   "requires": ["pi.harness", "pi.environments"]

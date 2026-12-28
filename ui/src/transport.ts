@@ -154,7 +154,7 @@ class TauriTransport implements DevReaperTransport {
 
 class McpTransport implements DevReaperTransport {
   readonly shell: HostShell = 'mcp';
-  private readonly app = new App({ name: 'DevReaper Monitor', version: '0.2.0' }, {});
+  private readonly app = new App({ name: 'DevReaper Monitor', version: '0.3.0' }, {});
   private canOpenLink = false;
 
   async connect(handlers: TransportHandlers): Promise<{

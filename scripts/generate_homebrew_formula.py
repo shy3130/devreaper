@@ -97,7 +97,7 @@ end
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, help="Release tag or version (e.g. v0.2.0)")
+    parser.add_argument("--version", required=True, help="Release tag or version (e.g. v0.3.0)")
     parser.add_argument("--checksums", required=True, type=pathlib.Path, help="Path to SHA256SUMS.txt")
     parser.add_argument("--repo", default="shy3130/devreaper", help="GitHub owner/repo")
     parser.add_argument("--out", required=True, type=pathlib.Path, help="Output path for Formula .rb file")

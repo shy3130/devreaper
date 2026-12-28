@@ -1,7 +1,7 @@
 # DevReaper Installer for Windows (PowerShell 5.1+ / 7+)
 # Usage:
 #   irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1 | iex
-#   $env:DEVREAPER_VERSION="v0.2.0"; irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1 | iex
+#   $env:DEVREAPER_VERSION="v0.3.0"; irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1 | iex
 #   $env:DEVREAPER_UNINSTALL="1"; irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1 | iex
 
 param(
@@ -69,7 +69,7 @@ function Resolve-LatestVersion {
 
     $resp = Invoke-RestMethod -Uri "https://api.github.com/repos/$RepoName/releases/latest" -Headers $headers
     if ($resp.tag_name) { return $resp.tag_name }
-    throw "Could not determine latest release for $RepoName. Set `$env:DEVREAPER_VERSION='v0.2.0' and retry."
+    throw "Could not determine latest release for $RepoName. Set `$env:DEVREAPER_VERSION='v0.3.0' and retry."
 }
 
 if ($Uninstall) {

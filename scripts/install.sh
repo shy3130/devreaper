@@ -4,7 +4,7 @@ set -eu
 # DevReaper Installer for macOS and Linux
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.2.0
+#   curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.3.0
 #   curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall
 
 REPO="${DEVREAPER_REPO:-shy3130/devreaper}"
@@ -17,7 +17,7 @@ usage() {
 DevReaper installer (macOS / Linux)
 
 Options:
-  -v, --version <tag>   Install a specific release tag (e.g. v0.2.0). Defaults to latest.
+  -v, --version <tag>   Install a specific release tag (e.g. v0.3.0). Defaults to latest.
   -d, --dir <path>      Installation directory (default: ~/.local/bin).
       --uninstall       Remove the devreaper binary from the install directory.
   -h, --help            Show this help message.
@@ -181,7 +181,7 @@ resolve_latest_version() {
     rm -f "$tmp_json"
   fi
 
-  err "could not determine latest release for ${REPO}. Pass --version v0.2.0 or check https://github.com/${REPO}/releases"
+  err "could not determine latest release for ${REPO}. Pass --version v0.3.0 or check https://github.com/${REPO}/releases"
 }
 
 verify_sha256() {
