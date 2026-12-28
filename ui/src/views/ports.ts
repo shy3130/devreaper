@@ -1,8 +1,9 @@
-import { esc, tr } from '../console/format.ts';
+import { currentLang, esc, tr } from '../console/format.ts';
 import { matchesSearch } from '../console/selectors.ts';
 import { transport, ui } from '../console/store.ts';
 import type { LiveState, PortListener } from '../console/types.ts';
 import { icons } from '../icons.ts';
+import { localHttpTarget } from '../ports.ts';
 import { rootKey } from '../scan-roots.ts';
 import { renderSearchBox } from './controls.ts';
 
@@ -10,14 +11,8 @@ function leaf(path: string) {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
-// The console cookie belongs to 127.0.0.1 across ports. Use a separate
-// hostname for browser links, and never construct a link from process text.
-function httpUrl(row: PortListener) {
-  if (!Number.isInteger(row.port) || row.port < 1 || row.port > 65535) return '';
-  const v4 = row.addresses.some(ip => ip === '127.0.0.1' || ip === '0.0.0.0');
-  const v6 = row.addresses.some(ip => ip === '::1' || ip === '::');
-  if (v4 && window.location?.hostname !== 'localhost') return `http://localhost:${row.port}`;
-  return v6 ? `http://[::1]:${row.port}` : '';
+function httpTarget(row: PortListener) {
+  return localHttpTarget(row, transport.shell !== 'web' || window.location?.hostname !== 'localhost');
 }
 
 function endpoint(row: PortListener) {
@@ -54,17 +49,32 @@ function portCount(rows: PortListener[]) {
 
 function portLine(row: PortListener) {
   const { port, pid, process, project, cwd, addresses } = row;
-  const url = httpUrl(row);
-  const address = url || endpoint(row);
+  const target = httpTarget(row);
+  const address = target?.url || endpoint(row);
   const copy = tr(`复制地址 ${address}`, `Copy address ${address}`);
-  const open = tr(`尝试用 HTTP 打开 ${url}`, `Try opening ${url} over HTTP`);
+  const open = tr(`尝试用 HTTP 打开 ${address}`, `Try opening ${address} over HTTP`);
   const stop = tr(`停止监听 ${port} 的进程（PID ${pid}）`, `Stop the process listening on ${port} (PID ${pid})`);
   const stopping = ui.busyKey === 'port-stop:' + pid || ui.busyKey === 'port-preview:' + pid;
   const subdir = project && cwd && rootKey(cwd).startsWith(rootKey(project) + '/')
     ? cwd.slice(project.length + 1) : '';
   const path = cwd || project || '';
+  const start = row.open_started_at;
+  function control(classes: string, content: string) {
+    if (!target || !pid || !start || !Number.isSafeInteger(pid) || !Number.isSafeInteger(start)
+        || pid < 1 || start < 1) return '';
+    const label = `title="${esc(open)}" aria-label="${esc(open)}"`;
+    if (transport.shell === 'web') {
+      const href = `/api/open-port?port=${port}&pid=${pid}&address=${target.address}&started_at=${start}&locale=${currentLang()}`;
+      return `<a class="${classes}" href="${esc(href)}" target="_blank" rel="noopener noreferrer" ${label}>${content}</a>`;
+    }
+    return `<button type="button" class="${classes}" data-action="open-port"
+      data-port="${port}" data-pid="${pid}" data-address="${target.address}" data-started="${start}"
+      ${label}>${content}</button>`;
+  }
+  const portControl = control('port-number port-link mono', `:${port}`) || `<strong class="port-number mono">:${port}</strong>`;
+  const openControl = control('port-open', `HTTP ${icons.external(12)}`);
   return `<div class="grid-row port-line" data-ui-key="port:${pid}:${port}:${row.stop_started_at ?? ''}">
-    <strong class="port-number mono">:${port}</strong>
+    ${portControl}
     <div class="port-project cell-primary">
       ${project ? `<div class="cell-name-row">${icons.folder(14)}
         <bdi class="cell-name" title="${esc(project)}">${esc(leaf(project))}${subdir ? `<span> / ${esc(subdir)}</span>` : ''}</bdi>
@@ -80,8 +90,7 @@ function portLine(row: PortListener) {
       <button class="icon-btn" data-action="copy-address" data-address="${esc(address)}" aria-label="${esc(copy)}" title="${esc(copy)}">
         ${ui.copiedPath === address ? icons.check(14) : icons.copy(14)}
       </button>
-      ${url && transport.shell === 'web' ? `<a class="port-open" href="${url}" target="_blank" rel="noopener noreferrer"
-        title="${esc(open)}" aria-label="${esc(open)}">HTTP ${icons.external(12)}</a>` : ''}
+      ${openControl}
       ${project && pid && row.stop_started_at ? `<button type="button" class="icon-btn danger port-stop"
         data-action="ask-stop-port" data-pid="${pid}" data-port="${port}" data-started="${row.stop_started_at}"
         aria-haspopup="dialog" aria-busy="${stopping}"
@@ -98,7 +107,7 @@ export function renderPortsView(st: LiveState) {
   const scoped = project ? all.filter(row => belongsTo(row, project)) : ui.filterMode === 'projects' ? projects : all;
   const rows = !ui.searchQuery.trim() ? scoped : scoped.filter(row => matchesSearch([
     row.project ?? '', row.cwd ?? '', row.process ?? '', String(row.pid ?? ''), String(row.port),
-    ...row.addresses, endpoint(row), httpUrl(row),
+    ...row.addresses, endpoint(row), httpTarget(row)?.url ?? '',
   ]));
   const tab = (filter: string, label: string, count: number) => {
     const active = ui.filterMode === filter;

@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -186,48 +185,12 @@ pub fn run_web_ui(port: u16, no_open: bool) -> Result<(), String> {
 }
 
 fn open_console(url: &str) {
-    if let Err(err) = open_url_in_browser(url) {
+    if let Err(err) = crate::platform::launch_console_browser(url) {
         if is_zh() {
             eprintln!("自动打开浏览器失败（请手动复制上方链接访问）: {err}");
         } else {
             eprintln!("Could not open browser automatically (open the URL above manually): {err}");
         }
-    }
-}
-
-fn open_url_in_browser(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
     }
 }
 
@@ -302,6 +265,65 @@ fn handle_connection(
         })
         .to_string();
         write_response(&mut writer, 200, "application/json; charset=utf-8", body.as_bytes(), &[]);
+        return;
+    }
+
+    // Keep native new-tab and middle-click behavior. Only redirect to a
+    // freshly verified loopback listener, never to a supplied URL.
+    if method == "GET" && path == "/api/open-port" {
+        let cookie = headers
+            .get("cookie")
+            .and_then(|c| extract_cookie(c, "devreaper_token"));
+        if !cookie.as_deref().is_some_and(|t| ct_eq(t, token))
+            || headers
+                .get("sec-fetch-site")
+                .is_some_and(|s| s != "same-origin")
+            || headers
+                .get("sec-fetch-mode")
+                .is_some_and(|m| m != "navigate")
+            || ["purpose", "sec-purpose"]
+                .iter()
+                .any(|key| headers.get(*key).is_some_and(|v| v.contains("prefetch")))
+        {
+            write_response(&mut writer, 403, "text/plain", b"Forbidden", &[]);
+            return;
+        }
+        let selected = (|| {
+            Some(crate::scanner::ports::OpenTarget {
+                pid: extract_query_param(query, "pid")?.parse().ok()?,
+                port: extract_query_param(query, "port")?.parse().ok()?,
+                address: extract_query_param(query, "address")?.parse().ok()?,
+                started_at: extract_query_param(query, "started_at")?.parse().ok()?,
+            })
+        })();
+        let Some(selected) = selected else {
+            write_response(&mut writer, 400, "text/plain", b"Invalid listener", &[]);
+            return;
+        };
+        // A localhost console must not forward its cookie to another localhost port.
+        if selected.address.is_ipv4() && headers.get("host") != Some(&format!("127.0.0.1:{port}")) {
+            write_response(&mut writer, 403, "text/plain", b"Forbidden", &[]);
+            return;
+        }
+        let lang = extract_query_param(query, "locale")
+            .and_then(|s| crate::i18n::Lang::parse(&s))
+            .unwrap_or_else(crate::i18n::current_lang);
+        match crate::i18n::with_lang_override(lang, || selected.verified_url()) {
+            Ok(url) => write_response(
+                &mut writer,
+                302,
+                "text/plain",
+                b"",
+                &[("Location", &url), ("Referrer-Policy", "no-referrer")],
+            ),
+            Err(msg) => write_response(
+                &mut writer,
+                409,
+                "text/plain; charset=utf-8",
+                msg.as_bytes(),
+                &[],
+            ),
+        }
         return;
     }
 
@@ -416,6 +438,8 @@ fn handle_connection(
         } else if name == "pick_project_root" {
             // Keep the console responsive while the user is in the system dialog.
             crate::mcp::pick_project_root(&args)
+        } else if name == "open_local_port" {
+            crate::mcp::open_local_port(&args)
         } else {
             let mut guard = tools.server.lock().unwrap_or_else(|e| e.into_inner());
             guard.call_tool(name, &args)
@@ -472,9 +496,11 @@ fn write_response(
 ) {
     let reason = match status {
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",

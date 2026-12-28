@@ -8,6 +8,7 @@ pub(crate) mod resources;
 pub mod service;
 pub mod trash;
 
+use crate::i18n::tr;
 use std::fs::FileType;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,6 +42,96 @@ pub fn register_term_signal(term: Arc<AtomicBool>) {
             term.store(true, std::sync::atomic::Ordering::Relaxed);
         });
     }
+}
+
+fn spawn_browser(url: &str) -> std::io::Result<std::process::Child> {
+    validate_browser_url(url).map_err(std::io::Error::other)?;
+    let launch = |program: &str| {
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command
+                .args(["/D", "/C", "start", ""])
+                .creation_flags(0x08000000);
+        }
+        command
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    return match launch("open") {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => launch("/usr/bin/open"),
+        result => result,
+    };
+    #[cfg(windows)]
+    return launch("cmd.exe");
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    launch("xdg-open")
+}
+
+/// Start before returning, even when the short-lived CLI is reusing an existing console.
+pub(crate) fn launch_console_browser(url: &str) -> std::io::Result<()> {
+    let mut child = spawn_browser(url)?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Unlike CLI startup, a port click needs the launcher's result for host fallback.
+pub(crate) fn open_url_in_browser(url: &str) -> std::io::Result<()> {
+    wait_for_browser(spawn_browser(url)?, std::time::Duration::from_secs(2))
+}
+
+fn wait_for_browser(
+    mut child: std::process::Child,
+    timeout: std::time::Duration,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    // Some launchers exec the browser itself. Keep reaping it, but never kill
+    // the user's browser or try a second launch when the outcome is unknown.
+    let (tx, rx) = sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait());
+    });
+    let status = rx.recv_timeout(timeout).map_err(|err| match err {
+        RecvTimeoutError::Timeout => Error::new(
+            ErrorKind::TimedOut,
+            tr(
+                "浏览器启动超时，暂时无法确认是否已打开。",
+                "Timed out waiting for the browser. The launch is unconfirmed.",
+            ),
+        ),
+        RecvTimeoutError::Disconnected => Error::other("Browser launcher disconnected"),
+    })??;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::other(format!(
+            "{} ({status})",
+            tr("浏览器启动失败", "Browser launcher failed")
+        )))
+    }
+}
+
+fn validate_browser_url(url: &str) -> Result<(), String> {
+    let valid_scheme = url.starts_with("http://") || url.starts_with("https://");
+    if !valid_scheme
+        || url.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '&' | '|' | '^' | '<' | '>' | '"' | '\'' | '`' | '%' | '!')
+        })
+    {
+        return Err(tr("不支持打开该地址。", "Unsupported URL.").to_owned());
+    }
+    Ok(())
 }
 
 /// 在系统文件管理器中定位并高亮目标路径（macOS: Finder `open -R`；Windows: `explorer /select,`；Linux: `xdg-open`）
@@ -251,6 +342,43 @@ mod tests {
                 "python3 /tmp/longteng19.IB7ClSw1/run.py",
                 mac_dir
             ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_launch_checks_status_and_bounds_the_wait() {
+        use std::time::Duration;
+        let run = |script, timeout| {
+            let child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .spawn()
+                .unwrap();
+            wait_for_browser(child, timeout)
+        };
+        run("exit 0", Duration::from_secs(2)).unwrap();
+        assert!(run("exit 7", Duration::from_secs(2)).is_err());
+        assert_eq!(
+            run("exec /bin/sleep 0.3", Duration::from_millis(10))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn browser_url_validation_rejects_non_http_and_shell_metacharacters() {
+        assert!(validate_browser_url("http://localhost:3011").is_ok());
+        assert!(validate_browser_url("http://[::1]:8100").is_ok());
+        assert!(validate_browser_url("http://127.0.0.1:4321/?token=0123abcd").is_ok());
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://localhost:3011&calc",
+            "http://localhost:3011 | whoami",
+            "http://localhost:3011\ncalc",
+        ] {
+            assert!(validate_browser_url(bad).is_err(), "expected reject: {bad}");
         }
     }
 }

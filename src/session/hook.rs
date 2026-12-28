@@ -6,7 +6,7 @@ use crate::domain::format_bytes;
 use crate::i18n::is_zh;
 use crate::platform::disk::list_disks;
 use crate::platform::normalize_for_match;
-use crate::scanner::size::measure_path_with_budget;
+use crate::scanner::size::{SizeUnion, measure_path_with_budget};
 use crate::session::ledger::{
     AttributionConfidence, EnvSource, PreToolSnapshot, SessionAgent, SessionLedger, SessionStore,
     capture_tmp_top_snapshot, classify_env_path, collapse_to_tmp_top_entry,
@@ -634,10 +634,25 @@ fn handle_session_start(input: &HookInput, config: &Config, store: &SessionStore
         cwd.into_iter().collect()
     };
 
+    let mut env_sizes = SizeUnion::default();
     for root in &scan_roots {
-        for (kind, name, path, _proj) in scan_workspace_envs_shallow(root, config) {
-            let sz = measure_path_with_budget(&path, deadline).map(|d| d.bytes);
-            ledger.upsert_env(path, name, kind, sz, EnvSource::PreExisting, now);
+        let envs = scan_workspace_envs_shallow(root, config);
+        // Inline entries need only their usual per-directory measurements.
+        let grouped = cfg!(unix) && (scan_roots.len() > 1 || envs.len() > ENV_INLINE_LIMIT);
+        for (kind, name, path, _proj) in envs {
+            let size = if grouped {
+                env_sizes.measure(&path, deadline)
+            } else {
+                measure_path_with_budget(&path, deadline)
+            };
+            ledger.upsert_env(
+                path,
+                name,
+                kind,
+                size.map(|d| d.bytes),
+                EnvSource::PreExisting,
+                now,
+            );
         }
     }
 
@@ -682,47 +697,23 @@ fn handle_session_start(input: &HookInput, config: &Config, store: &SessionStore
     }
 
     let ws_label = ledger.primary_workspace_label();
-    let env_summary = format_env_list_brief(&ledger.envs, 4);
-    let mut user_parts = Vec::new();
-    if !env_summary.is_empty() {
-        user_parts.push(if is_zh() {
-            format!("已有环境：{env_summary}")
-        } else {
-            format!("Existing envs: {env_summary}")
-        });
+    let live_envs: Vec<_> = ledger.envs.iter().filter(|e| e.exists).collect();
+    let mut user_items = Vec::new();
+    if !live_envs.is_empty() {
+        let label = if is_zh() { "已有环境" } else { "Existing envs" };
+        let total = env_sizes.total_for(live_envs.iter().map(|e| e.path.as_path()));
+        user_items.push(format_envs_bullet(label, &live_envs, total));
     }
     if !inherited_temps.is_empty() {
-        let total_b: u64 = inherited_temps.iter().map(|(_, _, b)| *b).sum();
-        let names: Vec<String> = inherited_temps
-            .iter()
-            .take(2)
-            .map(|(_, n, _)| format!("`{n}`"))
-            .collect();
-        user_parts.push(if is_zh() {
-            format!(
-                "历史遗留临时项：{}（{} 项，{}）",
-                names.join(", "),
-                inherited_temps.len(),
-                format_bytes(total_b)
-            )
-        } else {
-            format!(
-                "Prior workspace temp items: {} ({}, {})",
-                names.join(", "),
-                inherited_temps.len(),
-                format_bytes(total_b)
-            )
-        });
+        user_items.push(format_inherited_temps_bullet(&inherited_temps));
     }
 
-    let user_md = format!("`devreaper` [{ws_label}] · {}", user_parts.join(" ｜ "));
+    let user_md = (!user_items.is_empty()).then(|| format_notice_card(&ws_label, &user_items));
 
     // 给模型一条极简私密提醒，促使其优先复用已有环境（不重复建 .venv）
-    let mut model_msg = if !ledger.envs.is_empty() {
-        let paths: Vec<String> = ledger
-            .envs
+    let mut model_msg = if !live_envs.is_empty() {
+        let paths: Vec<String> = live_envs
             .iter()
-            .filter(|e| e.exists)
             .take(5)
             .map(|e| format!("{} ({})", shorten_home(&e.path), e.kind.short_label()))
             .collect();
@@ -740,7 +731,10 @@ fn handle_session_start(input: &HookInput, config: &Config, store: &SessionStore
         }
         model_msg.push_str(msg);
     }
-    emit_inject_step(model_msg, Some(user_md))
+    if user_md.is_none() && model_msg.is_empty() {
+        return "{}".to_string();
+    }
+    emit_inject_step(model_msg, user_md)
 }
 
 fn write_paths(tool: &HookToolCall) -> Vec<PathBuf> {
@@ -1137,13 +1131,13 @@ fn handle_invocation(
                     .collect();
                 user_lines.push(if is_zh() {
                     format!(
-                        "⚠️ **devreaper 磁盘警戒**：{} 可用空间低于 {:.0} GiB，建议先归档再释放临时目录",
-                        summary.join(", "),
+                        "> ⚠️ **DevReaper 磁盘警戒**：{} 可用空间低于 {:.0} GiB，建议先归档再释放临时目录",
+                        summary.join("、"),
                         config.guard.low_disk_alert_gb
                     )
                 } else {
                     format!(
-                        "⚠️ **devreaper Disk Guard**: {} below {:.0} GiB threshold — archive then reclaim temp runs",
+                        "> ⚠️ **DevReaper Disk Guard**: {} below {:.0} GiB threshold — archive then reclaim temp runs",
                         summary.join(", "),
                         config.guard.low_disk_alert_gb
                     )
@@ -1220,9 +1214,8 @@ fn handle_invocation(
             };
 
             if !display_envs.is_empty() {
-                let env_str = format_env_refs_brief(&display_envs, 3);
-                parts.push(if is_zh() {
-                    let prefix = if display_envs
+                let label = if is_zh() {
+                    if display_envs
                         .iter()
                         .any(|e| e.source == EnvSource::CreatedInSession)
                     {
@@ -1234,11 +1227,21 @@ fn handle_invocation(
                         "活跃环境"
                     } else {
                         "项目环境"
-                    };
-                    format!("{prefix}：{env_str}")
+                    }
+                } else if display_envs
+                    .iter()
+                    .any(|e| e.source == EnvSource::CreatedInSession)
+                {
+                    "New/active envs"
+                } else if display_envs
+                    .iter()
+                    .any(|e| e.source == EnvSource::ActiveInCmd)
+                {
+                    "Active envs"
                 } else {
-                    format!("Envs: {env_str}")
-                });
+                    "Envs"
+                };
+                parts.push(format_envs_bullet(label, &display_envs, None));
             }
 
             let live_temps: Vec<_> = ledger.temps.iter().filter(|t| t.exists).collect();
@@ -1249,58 +1252,18 @@ fn handle_invocation(
                         .cmp(&a.last_seen_at)
                         .then_with(|| b.size_bytes.cmp(&a.size_bytes))
                 });
-                let top_items: Vec<String> = sorted_temps
-                    .iter()
-                    .take(2)
-                    .map(|t| {
-                        let tag = if t.confidence == AttributionConfidence::Inferred {
-                            if is_zh() { "·新增" } else { "·inferred" }
-                        } else {
-                            ""
-                        };
-                        format!("`{}` ({}{})", t.name, format_bytes(t.size_bytes), tag)
-                    })
-                    .collect();
-                let delta_str = if temp_grew_enough && ledger.notice_state.last_notified_temp_bytes > 0
-                {
-                    format!(", +{}", format_bytes(tmp_delta))
-                } else {
-                    String::new()
-                };
-                let count_suffix = if sorted_temps.len() > 2 {
-                    if is_zh() {
-                        format!(
-                            " 等 {} 项，合计 {}{}",
-                            sorted_temps.len(),
-                            format_bytes(cur_tmp_bytes),
-                            delta_str
-                        )
-                    } else {
-                        format!(
-                            " +{} more, total {}{}",
-                            sorted_temps.len() - 2,
-                            format_bytes(cur_tmp_bytes),
-                            delta_str
-                        )
-                    }
-                } else if !delta_str.is_empty() {
-                    if is_zh() {
-                        format!(" (合计 {}{})", format_bytes(cur_tmp_bytes), delta_str)
-                    } else {
-                        format!(" (total {}{})", format_bytes(cur_tmp_bytes), delta_str)
-                    }
-                } else {
-                    String::new()
-                };
-                parts.push(if is_zh() {
-                    format!("本会话临时项：{}{}", top_items.join(", "), count_suffix)
-                } else {
-                    format!("Session temp: {}{}", top_items.join(", "), count_suffix)
-                });
+                let show_delta =
+                    temp_grew_enough && ledger.notice_state.last_notified_temp_bytes > 0;
+                parts.push(format_session_temps_bullet(
+                    &sorted_temps,
+                    cur_tmp_bytes,
+                    tmp_delta,
+                    show_delta,
+                ));
             }
 
             if !parts.is_empty() {
-                user_lines.push(format!("`devreaper` [{ws_label}] · {}", parts.join(" ｜ ")));
+                user_lines.push(format_notice_card(&ws_label, &parts));
             }
 
             ledger.notice_state.last_notified_env_paths = live_env_norms;
@@ -1328,7 +1291,7 @@ fn handle_invocation(
     let user_md = if user_lines.is_empty() {
         None
     } else {
-        Some(user_lines.join("\n"))
+        Some(user_lines.join("\n\n"))
     };
     emit_inject_step(model_msgs.join("\n"), user_md)
 }
@@ -1345,38 +1308,241 @@ fn emit_inject_step(system_message: String, user_markdown: Option<String>) -> St
     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
-fn format_env_list_brief(envs: &[crate::session::ledger::TrackedEnv], limit: usize) -> String {
-    let live: Vec<_> = envs.iter().filter(|e| e.exists).collect();
-    format_env_refs_brief(&live, limit)
+const ENV_INLINE_LIMIT: usize = 2;
+const ENV_GROUP_DISPLAY_LIMIT: usize = 4;
+
+fn md_code(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
+        .collect();
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for ch in clean.chars() {
+        if ch == '`' {
+            cur_run += 1;
+            max_run = max_run.max(cur_run);
+        } else {
+            cur_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let pad = clean.starts_with('`')
+        || clean.ends_with('`')
+        || (clean.starts_with(' ') && clean.ends_with(' ') && !clean.trim().is_empty());
+    if pad {
+        format!("{fence} {clean} {fence}")
+    } else {
+        format!("{fence}{clean}{fence}")
+    }
 }
 
-fn format_env_refs_brief(envs: &[&crate::session::ledger::TrackedEnv], limit: usize) -> String {
-    let mut items: Vec<String> = envs
+fn format_notice_card(ws_label: &str, bullets: &[String]) -> String {
+    let mut lines = Vec::with_capacity(bullets.len() + 1);
+    lines.push(format!("> **DevReaper** · {}", md_code(ws_label)));
+    for bullet in bullets {
+        lines.push(format!("> - {bullet}"));
+    }
+    lines.join("\n")
+}
+
+fn format_envs_bullet(
+    label: &str,
+    envs: &[&crate::session::ledger::TrackedEnv],
+    unique_bytes: Option<u64>,
+) -> String {
+    if envs.len() <= ENV_INLINE_LIMIT {
+        let items: Vec<String> = envs
+            .iter()
+            .map(|e| {
+                let new_tag = if e.source == EnvSource::CreatedInSession {
+                    if is_zh() { "·新建" } else { "·new" }
+                } else {
+                    ""
+                };
+                if e.size_bytes > 0 {
+                    format!(
+                        "{} ({}, {}{})",
+                        md_code(&e.name),
+                        e.kind.short_label(),
+                        format_bytes(e.size_bytes),
+                        new_tag
+                    )
+                } else {
+                    format!("{} ({}{})", md_code(&e.name), e.kind.short_label(), new_tag)
+                }
+            })
+            .collect();
+        return if is_zh() {
+            format!("**{label}**：{}", items.join("、"))
+        } else {
+            format!("**{label}**: {}", items.join(", "))
+        };
+    }
+
+    let mut counts: std::collections::HashMap<&'static str, (usize, u64)> =
+        std::collections::HashMap::new();
+    for e in envs {
+        let entry = counts.entry(e.kind.short_label()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(e.size_bytes);
+    }
+
+    let mut groups: Vec<(&'static str, usize, u64)> = counts
+        .into_iter()
+        .map(|(kind, (count, bytes))| (kind, count, bytes))
+        .collect();
+    groups.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    let shown: Vec<String> = groups
         .iter()
-        .take(limit)
-        .map(|e| {
-            let new_tag = if e.source == EnvSource::CreatedInSession {
-                if is_zh() { "·新建" } else { "·new" }
+        .take(ENV_GROUP_DISPLAY_LIMIT)
+        .map(|(kind, count, _)| format!("{kind} ×{count}"))
+        .collect();
+    let more_kinds = groups.len().saturating_sub(ENV_GROUP_DISPLAY_LIMIT);
+
+    let count_meta = if let Some(total_bytes) = unique_bytes {
+        format!("{} · {}", envs.len(), format_bytes(total_bytes))
+    } else {
+        envs.len().to_string()
+    };
+
+    if is_zh() {
+        let suffix = if more_kinds > 0 { " 等" } else { "" };
+        format!("**{label}**（{count_meta}）：{}{suffix}", shown.join("、"))
+    } else {
+        let suffix = if more_kinds > 0 {
+            format!(", +{more_kinds} more")
+        } else {
+            String::new()
+        };
+        format!("**{label}** ({count_meta}): {}{suffix}", shown.join(", "))
+    }
+}
+
+fn format_inherited_temps_bullet(inherited_temps: &[(PathBuf, String, u64)]) -> String {
+    let count = inherited_temps.len();
+    let total_b: u64 = inherited_temps.iter().map(|(_, _, b)| *b).sum();
+    let names: Vec<String> = inherited_temps
+        .iter()
+        .take(2)
+        .map(|(_, n, _)| md_code(n))
+        .collect();
+    if is_zh() {
+        let suffix = if count > 2 { " 等" } else { "" };
+        format!(
+            "**遗留临时项**（{count} 项 · {}）：{}{suffix}",
+            format_bytes(total_b),
+            names.join("、")
+        )
+    } else {
+        let suffix = if count > 2 {
+            format!(", +{} more", count - 2)
+        } else {
+            String::new()
+        };
+        let item_word = if count == 1 { "item" } else { "items" };
+        format!(
+            "**Prior temps** ({count} {item_word} · {}): {}{suffix}",
+            format_bytes(total_b),
+            names.join(", ")
+        )
+    }
+}
+
+fn format_session_temps_bullet(
+    sorted_temps: &[&crate::session::ledger::TrackedTemp],
+    cur_tmp_bytes: u64,
+    tmp_delta: u64,
+    show_delta: bool,
+) -> String {
+    let count = sorted_temps.len();
+    let delta_zh = if show_delta {
+        format!("，+{}", format_bytes(tmp_delta))
+    } else {
+        String::new()
+    };
+    let delta_en = if show_delta {
+        format!(", +{}", format_bytes(tmp_delta))
+    } else {
+        String::new()
+    };
+
+    if count == 1 {
+        let t = sorted_temps[0];
+        let tag = if t.confidence == AttributionConfidence::Inferred {
+            if is_zh() { "新增" } else { "inferred" }
+        } else {
+            ""
+        };
+        if show_delta {
+            let tag_suffix = if tag.is_empty() {
+                String::new()
+            } else {
+                format!(" ({tag})")
+            };
+            return if is_zh() {
+                format!(
+                    "**本会话临时项**（合计 {}{delta_zh}）：{}{tag_suffix}",
+                    format_bytes(cur_tmp_bytes),
+                    md_code(&t.name)
+                )
+            } else {
+                format!(
+                    "**Session temp** (total {}{delta_en}): {}{tag_suffix}",
+                    format_bytes(cur_tmp_bytes),
+                    md_code(&t.name)
+                )
+            };
+        }
+        let meta = if tag.is_empty() {
+            format_bytes(t.size_bytes)
+        } else {
+            format!("{}·{tag}", format_bytes(t.size_bytes))
+        };
+        return if is_zh() {
+            format!("**本会话临时项**：{} ({meta})", md_code(&t.name))
+        } else {
+            format!("**Session temp**: {} ({meta})", md_code(&t.name))
+        };
+    }
+
+    let top_items: Vec<String> = sorted_temps
+        .iter()
+        .take(2)
+        .map(|t| {
+            let tag = if t.confidence == AttributionConfidence::Inferred {
+                if is_zh() { "·新增" } else { "·inferred" }
             } else {
                 ""
             };
-            if e.size_bytes > 0 {
-                format!(
-                    "`{}` ({}, {}{})",
-                    e.name,
-                    e.kind.short_label(),
-                    format_bytes(e.size_bytes),
-                    new_tag
-                )
-            } else {
-                format!("`{}` ({}{})", e.name, e.kind.short_label(), new_tag)
-            }
+            format!("{} ({}{})", md_code(&t.name), format_bytes(t.size_bytes), tag)
         })
         .collect();
-    if envs.len() > limit {
-        items.push(format!("+{}", envs.len() - limit));
+
+    if is_zh() {
+        let suffix = if count > 2 { " 等" } else { "" };
+        format!(
+            "**本会话临时项**（{count} 项 · 合计 {}{delta_zh}）：{}{suffix}",
+            format_bytes(cur_tmp_bytes),
+            top_items.join("、")
+        )
+    } else {
+        let suffix = if count > 2 {
+            format!(", +{} more", count - 2)
+        } else {
+            String::new()
+        };
+        format!(
+            "**Session temp** ({count} items · total {}{delta_en}): {}{suffix}",
+            format_bytes(cur_tmp_bytes),
+            top_items.join(", ")
+        )
     }
-    items.join(", ")
 }
 
 fn extract_command_line(args: &serde_json::Value) -> Option<String> {
@@ -1415,4 +1581,33 @@ pub(super) fn is_devreaper_internal_path(path: &Path) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn md_code_escapes_backticks_and_newlines() {
+        assert_eq!(md_code("tovkor"), "`tovkor`");
+        assert_eq!(md_code("a`b"), "``a`b``");
+        assert_eq!(md_code("`leading`"), "`` `leading` ``");
+        assert_eq!(md_code("line1\nline2\r\nline3"), "`line1 line2  line3`");
+    }
+
+    #[test]
+    fn format_notice_card_uses_blockquote_and_bullets() {
+        let card = format_notice_card(
+            "tovkor",
+            &[
+                "**已有环境**（7）：node ×4、vite ×2、web ×1".to_string(),
+                "**遗留临时项**（15 项 · 6.9 MiB）：`tovkor-qa-req1-1Ff7YS`、`tovkor-m2-tts-IUSoXl` 等".to_string(),
+            ],
+        );
+        let lines: Vec<&str> = card.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "> **DevReaper** · `tovkor`");
+        assert!(lines[1].starts_with("> - **已有环境**"));
+        assert!(lines[2].starts_with("> - **遗留临时项**"));
+    }
 }

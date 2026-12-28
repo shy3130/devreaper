@@ -51,7 +51,7 @@ devreaper ports --workspace . --json
 
 DevReaper looks for a Git checkout or project manifest above the working directory, across all volumes. This works without agent setup. It cannot determine who launched a service. Processes sharing a port appear on separate rows. Multiple addresses for the same process and port share a row. System permissions can hide process details.
 
-In the web console and Codex panel, open **Ports** below **Quarantine**. Copy the address or use **HTTP** to try opening a loopback or wildcard listener in a browser. Refreshing reads the local socket table and process information without probing services. Use the appropriate client for databases and HTTPS-only services.
+In the web console and Codex panel, open **Ports** below **Quarantine**. Copy the address, or click the port number or **HTTP** to try opening a loopback or wildcard listener in a browser. DevReaper checks the listener again before opening it. If the process cannot be identified or the address is ambiguous, check the bind address and copy it manually. Refreshing reads the local socket table and process information without probing services. Use the appropriate client for databases and HTTPS-only services.
 
 **Stop** is available only for eligible processes running under your account in a recognized project. Check the project path, process ID (PID), and all ports the process listens on, then select **Confirm stop**. Press Esc to cancel. In the terminal interface, press `s` to review and `y` to confirm. Review again if 60 seconds pass or the process or listeners change.
 

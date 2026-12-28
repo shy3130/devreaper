@@ -146,6 +146,71 @@ fn crashed_owner_does_not_block_restart_or_reuse_old_credentials() {
     assert_reused(launch(home.path(), &["--no-open"]), &url(&live));
 }
 
+#[test]
+fn web_port_links_only_redirect_to_the_selected_live_listener() {
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+
+    let home = TempDir::new().unwrap();
+    let service = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = service.local_addr().unwrap().port();
+    let owner = launch(home.path(), &["--no-open"]);
+    let state = endpoint(home.path(), owner.0.id());
+    let console = format!("127.0.0.1:{}", state["port"]);
+    let token = state["token"].as_str().unwrap();
+    let request = |query: String| {
+        let mut stream = TcpStream::connect(&console).unwrap();
+        stream.write_all(query.as_bytes()).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    let body =
+        r#"{"name":"get_live_state","arguments":{"include_sessions":false,"include_ports":true}}"#;
+    let reply = request(format!(
+        "POST /api/tool HTTP/1.1\r\nHost: {console}\r\nX-DevReaper-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ));
+    let live: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let pid = std::process::id();
+    let row = live["structuredContent"]["ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["port"] == port && r["pid"] == pid)
+        .unwrap();
+    let start = row["open_started_at"].as_u64().unwrap();
+    let get = |host, site, cookie, id| {
+        request(format!(
+            "GET /api/open-port?port={port}&pid={pid}&address=127.0.0.1&started_at={id} HTTP/1.1\r\nHost: {host}\r\nSec-Fetch-Site: {site}\r\nCookie: devreaper_token={cookie}\r\n\r\n"
+        ))
+    };
+    for header in ["Sec-Purpose: prefetch", "Sec-Fetch-Mode: no-cors"] {
+        let prefetch = request(format!(
+            "GET /api/open-port?port={port}&pid={pid}&address=127.0.0.1&started_at={start} HTTP/1.1\r\nHost: {console}\r\n{header}\r\nCookie: devreaper_token={token}\r\n\r\n"
+        ));
+        assert!(prefetch.starts_with("HTTP/1.1 403"));
+    }
+    for (host, site, cookie) in [
+        (console.as_str(), "same-origin", "wrong"),
+        (console.as_str(), "cross-site", token),
+        ("localhost", "same-origin", token),
+    ] {
+        assert!(get(host, site, cookie, start).starts_with("HTTP/1.1 403"));
+    }
+    let open = |id| get(&console, "same-origin", token, id);
+    let ok = open(start);
+    assert!(ok.starts_with("HTTP/1.1 302"));
+    assert!(ok.contains(&format!("Location: http://localhost:{port}\r\n")));
+    assert!(ok.contains("Referrer-Policy: no-referrer"));
+    assert!(!ok.contains(token));
+    assert!(open(start + 1).starts_with("HTTP/1.1 409"));
+    drop(service);
+    let stale = open(start);
+    assert!(stale.starts_with("HTTP/1.1 409"));
+    assert!(!stale.contains("Location:"));
+}
+
 #[cfg(unix)]
 #[test]
 fn reuse_opens_the_running_console_and_shutdown_removes_credentials() {
@@ -158,7 +223,14 @@ fn reuse_opens_the_running_console_and_shutdown_removes_credentials() {
     });
     fs::write(
         &opener,
-        "#!/bin/sh\nprintf '%s' \"$1\" > \"$HOME/opened\"\n",
+        r#"#!/bin/sh
+printf '%s' "$1" > "$HOME/opened"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  [ -e "$HOME/release" ] && exit 0
+  /bin/sleep 0.1
+done
+: > "$HOME/blocked"
+"#,
     )
     .unwrap();
     fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
@@ -169,6 +241,8 @@ fn reuse_opens_the_running_console_and_shutdown_removes_credentials() {
     assert!(!opened.exists());
     assert_reused(launch(home.path(), &[]), &expected);
     wait_until(|| fs::read_to_string(&opened).is_ok_and(|s| s == expected));
+    fs::write(home.path().join("release"), "").unwrap();
+    assert!(!home.path().join("blocked").exists());
     assert_eq!(unsafe { libc::kill(owner.0.id() as i32, libc::SIGTERM) }, 0);
     wait_until(|| owner.0.try_wait().unwrap().is_some());
     assert!(owner.0.wait().unwrap().success());

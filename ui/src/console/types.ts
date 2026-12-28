@@ -88,6 +88,7 @@ export interface PortListener {
   process: string | null;
   cwd: string | null;
   project: string | null;
+  open_started_at?: number;
   stop_started_at?: number;
 }
 

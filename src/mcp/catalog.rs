@@ -39,7 +39,7 @@ pub(super) fn panel_tools() -> Vec<Value> {
 }
 
 pub(super) fn tool_definitions() -> Value {
-    json!([
+    let mut tools = match json!([
         {
             "name": "open_monitor",
             "title": "DevReaper Monitor",
@@ -82,6 +82,24 @@ pub(super) fn tool_definitions() -> Value {
             "_meta": {
                 "ui": { "visibility": ["app"] }
             }
+        },
+        {
+            "name": "open_local_port",
+            "title": "Open a local listening port in the browser",
+            "description": "Verify the selected local TCP binding and its owning process before asking the default browser to open it over HTTP.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "pid": { "type": "integer", "minimum": 1 },
+                    "address": { "type": "string", "enum": ["127.0.0.1", "0.0.0.0", "::1", "::"] },
+                    "started_at": { "type": "integer", "minimum": 1 },
+                    "locale": { "type": "string" }
+                },
+                "required": ["port", "pid", "address", "started_at"],
+                "additionalProperties": false
+            },
+            "_meta": { "ui": { "visibility": ["app"] } }
         },
         {
             "name": "stop_project_port",
@@ -369,7 +387,12 @@ pub(super) fn tool_definitions() -> Value {
             "_meta": {
                 "ui": { "visibility": ["app"] }
             }
-        },
+        }
+    ]) {
+        Value::Array(items) => items,
+        _ => unreachable!(),
+    };
+    if let Value::Array(mut rest) = json!([
         {
             "name": "check_budget",
             "title": "Check Disk, Temp & Env Budget",
@@ -545,7 +568,10 @@ pub(super) fn tool_definitions() -> Value {
                 "ui": { "visibility": ["app"] }
             }
         }
-    ])
+    ]) {
+        tools.append(&mut rest);
+    }
+    Value::Array(tools)
 }
 
 pub(super) fn prompt_definitions() -> Value {

@@ -4,7 +4,8 @@ import test from 'node:test';
 globalThis.window = { __DEVREAPER_WEB__: { mode: 'web', token: 'private-fixture' } };
 const { ui, transport } = await import('../src/console/store.ts');
 const { mainViews, shortcutViews } = await import('../src/console/types.ts');
-const { askStopPort, confirmStopPort } = await import('../src/actions/ports.ts');
+const { askStopPort, confirmStopPort, openPort } = await import('../src/actions/ports.ts');
+const { copyText } = await import('../src/actions/agents.ts');
 const { renderConfirmModal } = await import('../src/views/confirmation.ts');
 const { refreshNow } = await import('../src/console/refresh.ts');
 const { visibleRowKeys } = await import('../src/console/selectors.ts');
@@ -12,10 +13,10 @@ const { portSummary, renderPortsView } = await import('../src/views/ports.ts');
 globalThis.document = { getElementById: () => null };
 
 const web = {
-  port: 5173, pid: 1281, addresses: ['0.0.0.0', '::'], process: 'node',
+  port: 5173, pid: 1281, open_started_at: 150, addresses: ['0.0.0.0', '::'], process: 'node',
   project: '/src/atlas', cwd: '/src/atlas/frontend',
 };
-const api = { ...web, port: 8100, pid: 521, process: 'Python', cwd: '/src/atlas/backend', addresses: ['::1'] };
+const api = { ...web, port: 8100, pid: 521, open_started_at: 610, process: 'Python', cwd: '/src/atlas/backend', addresses: ['::1'] };
 const other = { ...web, project: null, cwd: null, pid: null, process: null, addresses: ['192.168.1.2'], port: 5001 };
 const machine = { ports: [web, api, other], sessions: [], disks: [], quarantine_items: [] };
 
@@ -137,11 +138,155 @@ test('browser targets are restricted to local addresses and escape process metad
   const { body } = renderPortsView({ ports: [
     { ...web, process: '"><img src=x>', cwd: '/src/atlas/<script>' }, api, other,
   ] });
-  assert.match(body, /href="http:\/\/localhost:5173" target="_blank" rel="noopener noreferrer"/);
-  assert.match(body, /href="http:\/\/\[::1\]:8100"/);
+  assert.match(body, /<a class="port-number port-link mono" href="\/api\/open-port\?port=5173&amp;pid=1281&amp;address=0\.0\.0\.0&amp;started_at=150&amp;locale=en" target="_blank" rel="noopener noreferrer"/);
+  assert.match(body, /<a class="port-open" href="\/api\/open-port\?port=5173&amp;pid=1281&amp;address=0\.0\.0\.0&amp;started_at=150&amp;locale=en" target="_blank" rel="noopener noreferrer"/);
+  assert.match(body, /<a class="port-number port-link mono" href="\/api\/open-port\?port=8100&amp;pid=521&amp;address=::1&amp;started_at=610&amp;locale=en"/);
+  assert.match(body, /<strong class="port-number mono">:5001<\/strong>/);
   assert.match(body, /data-address="192\.168\.1\.2:5001"/);
   assert.doesNotMatch(body, /href="http:\/\/192|0\.0\.0\.0:5173|<img|<script>|private-fixture/);
   assert.match(body, /&lt;img/);
+});
+
+test('unidentified listeners keep the copy button without an unverified link', () => {
+  for (const row of [{ ...web, pid: null }, { ...web, open_started_at: undefined }]) {
+    const { body } = renderPortsView({ ports: [row] });
+    assert.match(body, /data-action="copy-address" data-address="http:\/\/localhost:5173"/);
+    assert.doesNotMatch(body, /port-link|port-open|open-port/);
+  }
+});
+
+test('a web console on localhost never redirects to another localhost port', () => {
+  const original = window.location;
+  window.location = { hostname: 'localhost' };
+  try {
+    const { body } = renderPortsView({ ports: [web, { ...web, port: 5174, addresses: ['127.0.0.1'] }] });
+    assert.match(body, /port=5173&amp;pid=1281&amp;address=::&amp;started_at=150/);
+    assert.match(body, /data-address="http:\/\/\[::1\]:5173"/);
+    assert.match(body, /data-address="127.0.0.1:5174"/);
+    assert.doesNotMatch(body, /localhost:|open-port\?port=5174/);
+  } finally {
+    window.location = original;
+  }
+});
+
+test('non-web shells expose clickable ports and HTTP buttons even when hosted on localhost', () => {
+  const originalShell = Object.getOwnPropertyDescriptor(transport, 'shell');
+  const originalLocation = window.location;
+  Object.defineProperty(transport, 'shell', { value: 'mcp', configurable: true });
+  window.location = { hostname: 'localhost' };
+  try {
+    const { body } = renderPortsView({ ports: [web, api, other] });
+    assert.match(body, /<button type="button" class="port-number port-link mono" data-action="open-port"\s+data-port="5173" data-pid="1281" data-address="0\.0\.0\.0" data-started="150"/);
+    assert.match(body, /<button type="button" class="port-open" data-action="open-port"\s+data-port="5173" data-pid="1281" data-address="0\.0\.0\.0" data-started="150"/);
+    assert.match(body, /data-port="8100" data-pid="521" data-address="::1" data-started="610"/);
+    assert.match(body, /<strong class="port-number mono">:5001<\/strong>/);
+    assert.doesNotMatch(body, /data-port="5001"/);
+  } finally {
+    if (originalShell) Object.defineProperty(transport, 'shell', originalShell);
+    window.location = originalLocation;
+  }
+});
+
+test('openPort calls open_local_port and falls back to host openLink only when requested', async () => {
+  const originalCall = transport.callTool;
+  const originalOpenLink = transport.openLink;
+  window.setTimeout = () => 1;
+  window.clearTimeout = () => {};
+  const calls = [];
+  const hostLinks = [];
+  try {
+    transport.openLink = async (url) => {
+      hostLinks.push(url);
+      return true;
+    };
+    transport.callTool = async (name, args) => {
+      calls.push([name, args]);
+      if (args.port === 5173) return { ok: true, url: 'http://localhost:5173', message: 'Opened http://localhost:5173 in browser' };
+      if (args.port === 8100) return { ok: false, url: 'http://[::1]:8100', fallback_host: true, message: 'No display' };
+      assert.fail('Unexpected port');
+    };
+
+    await openPort(1281, 5173, 150, '0.0.0.0');
+    assert.deepEqual(calls[0], ['open_local_port', { port: 5173, pid: 1281, address: '0.0.0.0', started_at: 150, locale: 'en' }]);
+    assert.deepEqual(hostLinks, []);
+    assert.equal(Boolean(ui.toast?.isErr), false);
+
+    await openPort(521, 8100, 610, '::1');
+    assert.deepEqual(calls[1], ['open_local_port', { port: 8100, pid: 521, address: '::1', started_at: 610, locale: 'en' }]);
+    assert.deepEqual(hostLinks, ['http://[::1]:8100']);
+    assert.equal(Boolean(ui.toast?.isErr), false);
+
+    await openPort(521, 8100, 611, '::1');
+    await openPort(521, 8100, 610, '0.0.0.0');
+    assert.equal(calls.length, 2);
+    transport.callTool = async () => { throw new Error('Port :8100 is not listening locally.'); };
+    await openPort(521, 8100, 610, '::1');
+    assert.match(ui.toast?.text ?? '', /not listening/);
+    transport.callTool = async () => { throw new Error('Unknown tool'); };
+    await openPort(521, 8100, 610, '::1');
+    assert.match(ui.toast?.text ?? '', /Unknown tool/);
+    transport.callTool = async () => ({ ok: false, url: 'http://[::1]:8100' });
+    await openPort(521, 8100, 610, '::1');
+    transport.callTool = async () => ({ ok: false, fallback_host: true, url: 'http://localhost:8100' });
+    await openPort(521, 8100, 610, '::1');
+    transport.callTool = async () => {
+      ui.live = { ...machine, ports: [{ ...api, open_started_at: 611 }] };
+      return { ok: false, fallback_host: true, url: 'http://[::1]:8100', message: 'No display' };
+    };
+    await openPort(521, 8100, 610, '::1');
+    assert.deepEqual(hostLinks, ['http://[::1]:8100']);
+    assert.equal(ui.toast?.isErr, true);
+    assert.match(ui.toast?.text ?? '', /No display/);
+  } finally {
+    transport.callTool = originalCall;
+    transport.openLink = originalOpenLink;
+  }
+});
+
+test('copyText falls back to execCommand when navigator.clipboard.writeText rejects', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalDocument = globalThis.document;
+  window.setTimeout = () => 1;
+  window.clearTimeout = () => {};
+  let copiedValue = '';
+  let removed = false;
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        clipboard: {
+          writeText: async () => {
+            throw new Error('Permissions policy blocked clipboard-write');
+          },
+        },
+      },
+      configurable: true,
+    });
+    globalThis.document = {
+      getElementById: () => null,
+      activeElement: null,
+      createElement: () => ({
+        value: '',
+        style: {},
+        setAttribute: () => {},
+        focus: () => {},
+        select() { copiedValue = this.value; },
+        setSelectionRange: () => {},
+        remove: () => { removed = true; },
+      }),
+      body: { appendChild: () => {}, removeChild: () => { removed = true; } },
+      execCommand: (cmd) => cmd === 'copy',
+    };
+
+    await copyText('http://localhost:3011', 'address');
+    assert.equal(copiedValue, 'http://localhost:3011');
+    assert.equal(removed, true);
+    assert.equal(ui.copiedPath, 'http://localhost:3011');
+    assert.equal(Boolean(ui.toast?.isErr), false);
+    assert.equal(ui.toast?.text, 'Address copied');
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    globalThis.document = originalDocument;
+  }
 });
 
 test('shared ports count once with each PID available, errors and empty results are distinct', () => {

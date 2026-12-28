@@ -117,18 +117,7 @@ export async function runCopyUniversalSkill() {
       });
       return;
     }
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(md);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = md;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
+    await writeClipboard(md);
     ui.copiedPath = '__skill_md__';
     if (copyTimer !== null) window.clearTimeout(copyTimer);
     copyTimer = window.setTimeout(() => {
@@ -172,23 +161,50 @@ export async function sendOrCopyAgentPrompt(promptText: string) {
   await copyText(promptText, 'prompt');
 }
 
+async function writeClipboard(text: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Sandboxed MCP iframes reject the Async Clipboard API when the host
+      // omits allow="clipboard-write"; fall back to execCommand during click.
+    }
+  }
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    throw new Error('Copy failed');
+  }
+  const active =
+    typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute?.('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '0';
+  ta.style.width = '1px';
+  ta.style.height = '1px';
+  ta.style.padding = '0';
+  ta.style.border = '0';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus?.({ preventScroll: true });
+  ta.select();
+  ta.setSelectionRange?.(0, text.length);
+  try {
+    if (!document.execCommand?.('copy')) throw new Error('Copy failed');
+  } finally {
+    if (typeof ta.remove === 'function') ta.remove();
+    else document.body.removeChild(ta);
+    active?.focus?.({ preventScroll: true });
+  }
+}
+
 export async function copyText(text: string, kind: 'path' | 'prompt' | 'address') {
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        if (!document.execCommand('copy')) throw new Error('Copy failed');
-      } finally {
-        ta.remove();
-      }
-    }
+    await writeClipboard(text);
     ui.copiedPath = text;
     ui.promptWasSent = false;
     if (copyTimer !== null) window.clearTimeout(copyTimer);

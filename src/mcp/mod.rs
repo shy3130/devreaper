@@ -13,6 +13,7 @@ use catalog::{build_prompt_response, prompt_definitions, tool_definitions};
 use host_scan::MonitorScan;
 pub(crate) use live::LiveStateReader;
 use live::format_live_text_summary;
+pub(crate) use ports::open_local_port;
 pub(crate) use settings::pick_project_root;
 
 use crate::cleaner::{ArchiveStore, QuarantineStore};
@@ -29,6 +30,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
 pub const MONITOR_URI: &str = "ui://devreaper/monitor.html";
@@ -92,6 +94,14 @@ impl McpServer {
 
     /// 处理单条 JSON-RPC 2.0 请求行；通知（无 id）返回 None
     pub fn handle_line(&mut self, line: &str) -> Option<String> {
+        self.dispatch_line(line, None)
+    }
+
+    fn dispatch_line(
+        &mut self,
+        line: &str,
+        opener: Option<&SyncSender<(Value, Value)>>,
+    ) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return None;
@@ -162,9 +172,7 @@ impl McpServer {
                             "name": "DevReaper Monitor",
                             "description": "Real-time per-project environment and temporary directory monitor",
                             "mimeType": MCP_APP_MIME,
-                            "_meta": {
-                                "ui": { "prefersBorder": false }
-                            }
+                            "_meta": monitor_ui_meta()
                         }
                     ]
                 }
@@ -182,9 +190,7 @@ impl McpServer {
                                     "uri": MONITOR_URI,
                                     "mimeType": MCP_APP_MIME,
                                     "text": html,
-                                    "_meta": {
-                                        "ui": { "prefersBorder": false }
-                                    }
+                                    "_meta": monitor_ui_meta()
                                 }
                             ]
                         }
@@ -215,6 +221,16 @@ impl McpServer {
                     !tools.iter().any(|tool| tool["name"] == name)
                 }) {
                     app_err("Unknown panel tool")
+                } else if name == "open_local_port"
+                    && let Some(opener) = opener
+                {
+                    if opener.try_send((id.clone(), args)).is_ok() {
+                        return None;
+                    }
+                    app_err(tr(
+                        "浏览器正在启动，请稍后再试。",
+                        "Browser launch in progress. Try again shortly.",
+                    ))
                 } else {
                     self.call_tool(name, &args)
                 };
@@ -256,6 +272,9 @@ impl McpServer {
         }
         if name == "pick_project_root" {
             return pick_project_root(args);
+        }
+        if name == "open_local_port" {
+            return open_local_port(args);
         }
         let cfg = Config::load();
         let req_lang = resolve_request_lang(args, &cfg);
@@ -357,6 +376,17 @@ fn resolve_request_lang(args: &Value, cfg: &Config) -> Lang {
     resolve_lang(None, &cfg.language)
 }
 
+fn monitor_ui_meta() -> Value {
+    json!({
+        "ui": {
+            "prefersBorder": false,
+            "permissions": {
+                "clipboardWrite": {}
+            }
+        }
+    })
+}
+
 fn app_err(msg: &str) -> Value {
     json!({
         "isError": true,
@@ -385,21 +415,30 @@ pub(crate) fn run_panel_server() -> Result<(), String> {
     serve_stdio(server)
 }
 
-fn serve_stdio(mut server: McpServer) -> Result<(), String> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+fn write_stdio(response: &str) -> Result<(), String> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{response}").map_err(|e| format!("MCP stdout write error: {e}"))?;
+    out.flush()
+        .map_err(|e| format!("MCP stdout flush error: {e}"))
+}
 
-    for line_res in stdin.lock().lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(_) => break,
-        };
-        if let Some(resp) = server.handle_line(&line) {
-            writeln!(out, "{resp}").map_err(|e| format!("MCP stdout write error: {e}"))?;
-            out.flush()
-                .map_err(|e| format!("MCP stdout flush error: {e}"))?;
+fn serve_stdio(mut server: McpServer) -> Result<(), String> {
+    // A desktop opener can block. Only this stateless action may reply out of order.
+    let (tx, rx) = sync_channel::<(Value, Value)>(1);
+    let worker = std::thread::spawn(move || -> Result<(), String> {
+        for (id, args) in rx {
+            let result = open_local_port(&args);
+            write_stdio(&json!({"jsonrpc":"2.0","id":id,"result":result}).to_string())?;
+        }
+        Ok(())
+    });
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        if let Some(resp) = server.dispatch_line(&line, Some(&tx)) {
+            write_stdio(&resp)?;
         }
     }
-    Ok(())
+    drop(tx);
+    worker
+        .join()
+        .map_err(|_| "Browser worker failed".to_owned())?
 }

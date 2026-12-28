@@ -290,6 +290,10 @@ fn mcp_server_protocol_and_monitor_app_contract() {
     .unwrap();
     assert_eq!(res_list["result"]["resources"][0]["uri"], MONITOR_URI);
     assert_eq!(res_list["result"]["resources"][0]["mimeType"], MCP_APP_MIME);
+    assert!(
+        res_list["result"]["resources"][0]["_meta"]["ui"]["permissions"]["clipboardWrite"]
+            .is_object()
+    );
 
     let res_read: Value = serde_json::from_str(
         &server
@@ -300,6 +304,10 @@ fn mcp_server_protocol_and_monitor_app_contract() {
     )
     .unwrap();
     let html = res_read["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(
+        res_read["result"]["contents"][0]["_meta"]["ui"]["permissions"]["clipboardWrite"]
+            .is_object()
+    );
     assert!(html.contains("<!doctype html>"));
     assert!(html.contains("DevReaper Monitor"));
     assert!(html.len() < 10 * 1024 * 1024);
@@ -397,6 +405,7 @@ fn mcp_server_protocol_and_monitor_app_contract() {
         "quarantine_env",
         "purge_env",
         "clean_cache",
+        "open_local_port",
         "reveal_path",
         "toggle_guard",
     ] {
@@ -1450,4 +1459,174 @@ fn antigravity_plugin_skill_is_protected_on_uninstall_and_skill_markdown_rpc_wor
     assert_ne!(res.get("isError").and_then(|v| v.as_bool()), Some(true));
     let md = res["structuredContent"]["markdown"].as_str().unwrap_or("");
     assert!(md.contains("devreaper"));
+}
+
+#[cfg(unix)]
+#[test]
+fn grouped_environments_count_shared_files_once_and_keep_individual_sizes() {
+    use devreaper::domain::format_bytes;
+    use devreaper::i18n::{Lang, with_lang_override};
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TempDir::new().unwrap();
+    let store = SessionStore::new(tmp.path().join("sessions"));
+    let repo = tmp.path().join("shared");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("package.json"), "{}").unwrap();
+    let shared = repo.join("dep.bin");
+    fs::write(&shared, vec![1; 1024 * 1024]).unwrap();
+    for package in ["alpha", "beta", "gamma"] {
+        let dir = repo.join(package).join("node_modules");
+        fs::create_dir_all(&dir).unwrap();
+        fs::hard_link(&shared, dir.join("dep.bin")).unwrap();
+    }
+    let bytes = shared.metadata().unwrap().blocks() * 512;
+    assert!(bytes > 0);
+    let input = json!({
+        "hookEventName": "SessionStart", "conversationId": "shared",
+        "workspacePaths": [repo], "cwd": repo
+    });
+    with_lang_override(Lang::En, || {
+        let out: Value = serde_json::from_str(&handle_hook_json(
+            &input.to_string(),
+            &Config::default(),
+            &store,
+        ))
+        .unwrap();
+        let md = out["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            .as_str()
+            .unwrap();
+        assert!(
+            md.contains(&format!("(3 · {}): node ×3", format_bytes(bytes))),
+            "{md}"
+        );
+        let mut ledger = store.load("shared").unwrap();
+        assert_eq!(ledger.envs.len(), 3);
+        assert!(ledger.envs.iter().all(|env| env.size_bytes == bytes));
+
+        // A fourth directory is known only from the ledger. Its links cannot
+        // be reconstructed from its cached byte count.
+        let cached = tmp.path().join("cached");
+        fs::create_dir(&cached).unwrap();
+        ledger.upsert_env(
+            cached,
+            "cached".into(),
+            ledger.envs[0].kind,
+            Some(bytes),
+            EnvSource::PreExisting,
+            chrono::Utc::now(),
+        );
+        store.save(&ledger).unwrap();
+        let resumed: Value = serde_json::from_str(&handle_hook_json(
+            &input.to_string(),
+            &Config::default(),
+            &store,
+        ))
+        .unwrap();
+        let md = resumed["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            .as_str()
+            .unwrap();
+        assert!(md.contains("(4): node ×4"), "{md}");
+    });
+}
+
+#[test]
+fn session_start_user_markdown_uses_card_layout_and_groups_monorepo_envs() {
+    use chrono::Utc;
+    use devreaper::i18n::{Lang, with_lang_override};
+
+    let tmp = TempDir::new().unwrap();
+    let store = SessionStore::new(tmp.path().join("sessions"));
+    let cfg = Config::default();
+
+    // Monorepo with 3 node_modules + 1 vite build output (> 2 envs -> grouped by kind)
+    let repo = tmp.path().join("tovkor");
+    fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+    fs::write(repo.join("package.json"), r#"{"name":"tovkor"}"#).unwrap();
+    fs::write(repo.join("node_modules/pkg/index.js"), "module.exports = 1;\n").unwrap();
+
+    for sub in ["packages/core", "packages/plugins"] {
+        let dir = repo.join(sub);
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::write(dir.join("package.json"), r#"{"name":"sub"}"#).unwrap();
+        fs::write(dir.join("node_modules/pkg/index.js"), "module.exports = 1;\n").unwrap();
+    }
+    let web = repo.join("packages/web");
+    fs::create_dir_all(web.join("dist")).unwrap();
+    fs::write(web.join("package.json"), r#"{"name":"web"}"#).unwrap();
+    fs::write(web.join("vite.config.ts"), "export default {};\n").unwrap();
+    fs::write(web.join("dist/app.js"), "console.log('ok');\n").unwrap();
+
+    // Seed a prior session with 3 live inherited temp dirs for the same workspace
+    let temp_dirs: Vec<_> = ["tovkor-qa-req1-", "tovkor-m2-tts-", "tovkor-extra-"]
+        .into_iter()
+        .map(|prefix| {
+            let td = tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir_in(devreaper::platform::system_tmp_path())
+                .unwrap();
+            fs::write(td.path().join("out.bin"), vec![1u8; 4096]).unwrap();
+            td
+        })
+        .collect();
+
+    let now = Utc::now();
+    let mut prev = SessionLedger::new("prev-session", vec![repo.clone()], Some(repo.clone()), now);
+    for td in &temp_dirs {
+        let name = td.path().file_name().unwrap().to_string_lossy().into_owned();
+        prev.upsert_temp(
+            td.path().to_path_buf(),
+            name,
+            Some(4096),
+            AttributionConfidence::Exact,
+            "run_command",
+            now,
+        );
+    }
+    store.save(&prev).unwrap();
+
+    let input = json!({
+        "hookEventName": "SessionStart",
+        "conversationId": "conv-monorepo-zh",
+        "workspacePaths": [repo.display().to_string()],
+        "cwd": repo.display().to_string()
+    });
+
+    with_lang_override(Lang::ZhCn, || {
+        let out: Value = serde_json::from_str(&handle_hook_json(&input.to_string(), &cfg, &store)).unwrap();
+        let md = out["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            .as_str()
+            .unwrap();
+        let lines: Vec<&str> = md.lines().collect();
+        assert_eq!(lines.len(), 3, "expected header + env bullet + temp bullet, got:\n{md}");
+        assert_eq!(lines[0], "> **DevReaper** · `tovkor`");
+        assert!(lines[1].starts_with("> - **已有环境**（4"), "got: {}", lines[1]);
+        assert!(lines[1].contains("node ×3"), "got: {}", lines[1]);
+        assert!(lines[1].contains("vite ×1"), "got: {}", lines[1]);
+        assert!(!lines[1].contains("packages/core/node_modules"), "monorepo paths should be grouped, got: {}", lines[1]);
+        assert!(lines[2].starts_with("> - **遗留临时项**（3 项 · "), "got: {}", lines[2]);
+        assert!(lines[2].ends_with(" 等"), "got: {}", lines[2]);
+    });
+
+    let input_en = json!({
+        "hookEventName": "SessionStart",
+        "conversationId": "conv-monorepo-en",
+        "workspacePaths": [repo.display().to_string()],
+        "cwd": repo.display().to_string()
+    });
+
+    with_lang_override(Lang::En, || {
+        let out: Value = serde_json::from_str(&handle_hook_json(&input_en.to_string(), &cfg, &store)).unwrap();
+        let md = out["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            .as_str()
+            .unwrap();
+        let lines: Vec<&str> = md.lines().collect();
+        assert_eq!(lines.len(), 3, "got:\n{md}");
+        assert_eq!(lines[0], "> **DevReaper** · `tovkor`");
+        assert!(lines[1].starts_with("> - **Existing envs** (4"), "got: {}", lines[1]);
+        assert!(lines[1].contains("node ×3"), "got: {}", lines[1]);
+        assert!(lines[1].contains("vite ×1"), "got: {}", lines[1]);
+        assert!(lines[2].starts_with("> - **Prior temps** (3 items · "), "got: {}", lines[2]);
+        assert!(lines[2].contains("+1 more"), "got: {}", lines[2]);
+    });
 }

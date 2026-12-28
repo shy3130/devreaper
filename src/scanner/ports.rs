@@ -10,6 +10,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+mod open;
+pub(crate) use open::OpenTarget;
 mod stop;
 pub(crate) use stop::StopPlan;
 
@@ -25,6 +27,9 @@ pub(crate) struct Listener {
     // selection across refreshes; it is never sufficient to authorize a stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_started_at: Option<u64>,
+    // A monitor may open a service even when it cannot stop its owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_started_at: Option<u64>,
     #[serde(skip)]
     exe: Option<PathBuf>,
 }
@@ -92,7 +97,22 @@ pub(crate) fn list() -> Result<Vec<Listener>, String> {
 pub(crate) fn for_monitor(system: &System) -> Result<Vec<Listener>, String> {
     let mut bindings = read_bindings()?;
     bindings.retain(|(_, pid)| *pid != Some(std::process::id()));
-    Ok(group(bindings, system))
+    let mut rows = group(bindings, system);
+    let mut starts = HashMap::new();
+    for row in &mut rows {
+        if let Some(pid) = row.pid {
+            row.open_started_at = row.stop_started_at.or_else(|| {
+                *starts.entry(pid).or_insert_with(|| {
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    let start = crate::platform::ports::start_id(pid);
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    let start = system.process(Pid::from_u32(pid)).map(|p| p.start_time());
+                    start.filter(|&id| id > 0)
+                })
+            });
+        }
+    }
+    Ok(rows)
 }
 
 fn group(bindings: Vec<Binding>, system: &System) -> Vec<Listener> {
@@ -128,6 +148,7 @@ fn group(bindings: Vec<Binding>, system: &System) -> Vec<Listener> {
             cwd: cwd.map(|path| path.to_string_lossy().into_owned()),
             project,
             stop_started_at,
+            open_started_at: None,
             exe: owner.and_then(|p| p.exe()).map(Path::to_owned),
         });
     }

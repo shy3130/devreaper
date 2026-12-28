@@ -248,6 +248,53 @@ fn walk_size(
 
 /// 带时间预算的快速目录测算（专供同步 Hook 路径：超时返回 None，绝不阻塞 Agent 循环）
 pub fn measure_path_with_budget(path: &Path, deadline: Instant) -> Option<DirSize> {
+    walk_with_budget(path, deadline, |_| {})
+}
+
+/// Track a union during the existing bounded walks, independently of each
+/// directory's ledger size. A cached size cannot tell us which files overlap.
+#[derive(Default)]
+pub(crate) struct SizeUnion {
+    #[cfg(unix)]
+    files: HashSet<(u64, u64)>,
+    roots: HashSet<PathBuf>,
+    bytes: u64,
+    incomplete: bool,
+}
+
+impl SizeUnion {
+    pub fn measure(&mut self, path: &Path, deadline: Instant) -> Option<DirSize> {
+        let size = walk_with_budget(path, deadline, |file| match file {
+            #[cfg(unix)]
+            Some(meta) if self.files.insert((meta.dev(), meta.ino())) => {
+                self.bytes = self.bytes.saturating_add(allocated_bytes(meta));
+            }
+            Some(_) => {}
+            None => self.incomplete = true,
+        });
+        if size.is_none_or(|s| s.bytes == 0) {
+            self.incomplete = true;
+        }
+        self.roots.insert(path.to_owned());
+        size
+    }
+
+    pub fn total_for<'a>(&self, mut paths: impl ExactSizeIterator<Item = &'a Path>) -> Option<u64> {
+        // Without stable file identities (or a complete fresh walk), show counts only.
+        (!self.incomplete
+            && self.bytes > 0
+            && paths.len() == self.roots.len()
+            && paths.all(|path| self.roots.contains(path)))
+        .then_some(self.bytes)
+    }
+}
+
+// Notify the optional aggregate of each counted file, or None on an incomplete read.
+fn walk_with_budget(
+    path: &Path,
+    deadline: Instant,
+    mut record: impl FnMut(Option<&fs::Metadata>),
+) -> Option<DirSize> {
     if Instant::now() >= deadline {
         return None;
     }
@@ -255,6 +302,7 @@ pub fn measure_path_with_budget(path: &Path, deadline: Instant) -> Option<DirSiz
         return Some(DirSize::default());
     };
     if root_meta.file_type().is_symlink() || root_meta.is_file() {
+        record(Some(&root_meta));
         return Some(DirSize {
             bytes: allocated_bytes(&root_meta),
             file_count: 1,
@@ -278,15 +326,21 @@ pub fn measure_path_with_budget(path: &Path, deadline: Instant) -> Option<DirSiz
             return None;
         }
         let Ok(rd) = fs::read_dir(&dir) else {
+            record(None);
             continue;
         };
-        for entry in rd.flatten() {
+        for entry in rd {
+            let Ok(entry) = entry else {
+                record(None);
+                continue;
+            };
             ops = ops.wrapping_add(1);
             if ops & 0x7f == 0 && Instant::now() >= deadline {
                 return None;
             }
             let entry_path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&entry_path) else {
+                record(None);
                 continue;
             };
             let ft = meta.file_type();
@@ -309,6 +363,7 @@ pub fn measure_path_with_budget(path: &Path, deadline: Instant) -> Option<DirSiz
                         continue;
                     }
                 }
+                record(Some(&meta));
                 total_bytes = total_bytes.saturating_add(allocated_bytes(&meta));
             }
         }

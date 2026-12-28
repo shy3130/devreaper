@@ -58,6 +58,7 @@ fn codex_panel_opens_without_a_prompt_and_keeps_agent_tools_separate() {
     );
     for name in [
         "get_live_state",
+        "open_local_port",
         "stop_project_port",
         "get_host_scan",
         "archive_create",
@@ -83,6 +84,7 @@ fn codex_panel_opens_without_a_prompt_and_keeps_agent_tools_separate() {
     }
     let page = &results[2]["contents"][0];
     assert_eq!(page["mimeType"], MCP_APP_MIME);
+    assert!(page["_meta"]["ui"]["permissions"]["clipboardWrite"].is_object());
     assert!(
         page["text"]
             .as_str()

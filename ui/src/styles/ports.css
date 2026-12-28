@@ -13,6 +13,25 @@
   user-select: text;
 }
 .port-number { color: var(--accent-fg); font-size: 14px; font-weight: 620; }
+.port-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
+  cursor: pointer;
+  text-decoration: none;
+  line-height: 1.3;
+}
+.port-link:hover {
+  background: var(--accent-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.port-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .port-project .ic { color: var(--teal); flex-shrink: 0; }
 .port-project .cell-name span { color: var(--ink-2); font-weight: 450; }
 .port-path, .port-process .mono, .port-bind {
@@ -35,9 +54,13 @@
 }
 .port-open {
   font-size: 11.5px;
+  font-family: inherit;
   color: var(--accent-fg);
   font-weight: 550;
   text-decoration: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   border-radius: 4px;
   padding: 5px 4px;
   gap: 4px;

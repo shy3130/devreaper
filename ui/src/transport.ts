@@ -27,6 +27,7 @@ export interface DevReaperTransport {
     args: Record<string, unknown>,
   ): Promise<T | undefined>;
   sendMessage?(text: string): Promise<void>;
+  openLink?(url: string): Promise<boolean>;
 }
 
 interface WebBootstrap {
@@ -154,6 +155,7 @@ class TauriTransport implements DevReaperTransport {
 class McpTransport implements DevReaperTransport {
   readonly shell: HostShell = 'mcp';
   private readonly app = new App({ name: 'DevReaper Monitor', version: '0.2.0' }, {});
+  private canOpenLink = false;
 
   async connect(handlers: TransportHandlers): Promise<{
     canSendMessage: boolean;
@@ -183,6 +185,9 @@ class McpTransport implements DevReaperTransport {
     const canSendMessage = Boolean(
       caps && (caps as Record<string, unknown>).message,
     );
+    this.canOpenLink = Boolean(
+      caps && (caps as Record<string, unknown>).openLinks,
+    );
     return { canSendMessage, initialContext: initial };
   }
 
@@ -199,6 +204,12 @@ class McpTransport implements DevReaperTransport {
       role: 'user',
       content: [{ type: 'text', text }],
     });
+  }
+
+  async openLink(url: string): Promise<boolean> {
+    if (!this.canOpenLink) return false;
+    const res = await this.app.openLink({ url });
+    return !res?.isError;
   }
 }
 
