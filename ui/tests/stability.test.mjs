@@ -43,3 +43,32 @@ test('busyKey blocks write actions and keeps confirm-smart-clean state consisten
     Object.assign(ui, prev);
   }
 });
+
+test('WebTransport uses a 180s timeout for host scans and 30s for mutations', async (t) => {
+  const calls = [];
+  globalThis.fetch = (url, opts) => new Promise((resolve, reject) => {
+    calls.push({ url, opts });
+    opts.signal.addEventListener('abort', () => {
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const scanPromise = transport.callTool('get_host_scan', { prefer_snapshot: false });
+    const scanAssertion = assert.rejects(scanPromise, /请求超时/);
+    t.mock.timers.tick(30_001);
+    assert.equal(calls[0].opts.signal.aborted, false, 'host scan must still be pending at 30s');
+    t.mock.timers.tick(150_001);
+    await scanAssertion;
+    assert.equal(calls[0].opts.signal.aborted, true, 'host scan must abort by 180s');
+
+    const mutationPromise = transport.callTool('quarantine_temp', { path: '/tmp/a' });
+    const mutAssertion = assert.rejects(mutationPromise, /请求超时/);
+    t.mock.timers.tick(30_001);
+    await mutAssertion;
+    assert.equal(calls[1].opts.signal.aborted, true, 'mutation must abort at 30s');
+  } finally {
+    t.mock.timers.reset();
+    delete globalThis.fetch;
+  }
+});

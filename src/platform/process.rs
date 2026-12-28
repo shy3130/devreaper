@@ -17,6 +17,10 @@ pub struct ProcInfo {
     pub cmd_joined: String,
     pub rss_bytes: u64,
     pub paused: bool,
+    /// Pre-resolved paths so matching hundreds of directories never re-canonicalizes
+    /// the same process exe/cwd on every iteration (hundreds of thousands of syscalls).
+    pub exe_canon: Option<PathBuf>,
+    pub cwd_canon: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -52,6 +56,8 @@ impl ProcessSnapshot {
                 let name = proc_.name().to_string_lossy().into_owned();
                 let exe = proc_.exe().map(Path::to_path_buf);
                 let cwd = proc_.cwd().map(Path::to_path_buf);
+                let exe_canon = exe.as_deref().and_then(|p| fs::canonicalize(p).ok());
+                let cwd_canon = cwd.as_deref().and_then(|p| fs::canonicalize(p).ok());
                 let cmd_joined = proc_
                     .cmd()
                     .iter()
@@ -68,6 +74,8 @@ impl ProcessSnapshot {
                     cmd_joined,
                     rss_bytes,
                     paused,
+                    exe_canon,
+                    cwd_canon,
                 })
             })
             .collect();
@@ -80,14 +88,22 @@ impl ProcessSnapshot {
         let dir = norm_dir.as_path();
         let mut hits = Vec::new();
         for p in &self.procs {
-            let exe_hit = p.exe.as_deref().is_some_and(|e| {
-                path_is_inside(e, dir)
-                    || fs::canonicalize(e).is_ok_and(|ce| path_is_inside(&ce, dir))
-            });
-            let cwd_hit = p.cwd.as_deref().is_some_and(|c| {
-                path_is_inside(c, dir)
-                    || fs::canonicalize(c).is_ok_and(|cc| path_is_inside(&cc, dir))
-            });
+            let exe_hit = p.exe.as_deref().is_some_and(|e| path_is_inside(e, dir))
+                || match p.exe_canon.as_deref() {
+                    Some(ce) => path_is_inside(ce, dir),
+                    None => p
+                        .exe
+                        .as_deref()
+                        .is_some_and(|e| fs::canonicalize(e).is_ok_and(|ce| path_is_inside(&ce, dir))),
+                };
+            let cwd_hit = p.cwd.as_deref().is_some_and(|c| path_is_inside(c, dir))
+                || match p.cwd_canon.as_deref() {
+                    Some(cc) => path_is_inside(cc, dir),
+                    None => p
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|c| fs::canonicalize(c).is_ok_and(|cc| path_is_inside(&cc, dir))),
+                };
             let cmd_hit = text_references_path(&p.cmd_joined, dir);
             if exe_hit || cwd_hit || cmd_hit {
                 hits.push(ProcessHit {
@@ -230,10 +246,11 @@ impl ProcessSnapshot {
         self.procs
             .iter()
             .filter(|p| {
-                let Some(exe) = p.exe.as_deref() else {
-                    return false;
-                };
-                let Ok(exe_real) = fs::canonicalize(exe) else {
+                let exe_real = p
+                    .exe_canon
+                    .clone()
+                    .or_else(|| p.exe.as_deref().and_then(|e| fs::canonicalize(e).ok()));
+                let Some(exe_real) = exe_real else {
                     return false;
                 };
                 let Some(argv0) = p.cmd_joined.split_whitespace().next() else {
@@ -443,6 +460,8 @@ mod tests {
                     cmd_joined: "python -m http.server".into(),
                     rss_bytes: 0,
                     paused: false,
+                    exe_canon: None,
+                    cwd_canon: None,
                 }],
             };
             assert_eq!(snap.matches_dir(&link).len(), 1);
@@ -471,6 +490,8 @@ mod tests {
                     cmd_joined: "python3 -m http.server".into(),
                     rss_bytes: 0,
                     paused: false,
+                    exe_canon: Some(base.clone()),
+                    cwd_canon: None,
                 }],
             };
             assert!(snap.matches_venv_runtime(&venv).is_empty());

@@ -89,7 +89,12 @@ class WebTransport implements DevReaperTransport {
     args: Record<string, unknown>,
   ): Promise<T | undefined> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    // Host-wide scans and clean previews walk many directories on a cold cache and can
+    // exceed 30s on slower disks. Mutations keep a tighter bound.
+    const timeoutMs = name === 'get_host_scan' || name === 'scan_host' || name === 'preview_clean'
+      ? 180_000
+      : 30_000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let resp: Response;
     try {
       resp = await fetch(`${this.apiBase}/tool`, {
