@@ -127,6 +127,7 @@ export interface WorktreeEntryView {
   modified_count: number;
   untracked_count: number;
   local_env_files: string[];
+  ignored_local_count: number | null;
   ahead_count: number | null;
   merged: boolean;
   in_use: boolean;

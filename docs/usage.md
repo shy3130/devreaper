@@ -72,7 +72,9 @@ devreaper worktree clean --only feature-x --apply
 ```
 
 - **Always protected**: main checkouts, `git worktree lock` entries, dirty or untracked worktrees, worktrees with unmerged commits ahead of the main checkout (`ahead_count > 0`), worktrees containing local `.env` / `.env.*` files, whitelisted paths, active processes, open file handles, and the current working directory.
-- **Zero `--force` removal**: `worktree clean --apply` re-verifies every safety check right before running `git worktree remove` (without `--force`) for clean merged worktrees and `git worktree prune` for missing worktree directories.
+- Both preview and removal check Git-ignored files, including nested files such as `backend/.env` and files in `backend/data/`. An incomplete scan or an ignored file that cannot be identified as rebuildable protects the entire worktree. See `worktree list` for the reason. Run `git ls-files --others --ignored --exclude-standard` inside the worktree to review the full list.
+- Recognized dependencies and build outputs such as `.venv`, `node_modules`, and `target/debug` can still be removed with the worktree. Keep personal data outside generated directories.
+- After rechecking, `worktree clean --apply` runs `git worktree remove` without `--force`. **This deletes the worktree directly and bypasses quarantine.** Missing directories only need a metadata cleanup with `git worktree prune`.
 
 ## Heavy local storage (read-only)
 

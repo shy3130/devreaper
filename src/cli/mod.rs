@@ -135,7 +135,9 @@ pub enum WorktreeSubcommand {
         #[arg(long)]
         json: bool,
     },
-    /// Safely prune missing worktree metadata and remove clean, fully-merged linked worktrees (Dry-Run by default; pass --apply to execute)
+    /// Preview cleanup of missing or clean, fully merged linked worktrees. Pass --apply to execute.
+    ///
+    /// Git-ignored local data blocks removal. Recognized dependencies and build outputs may be removed with the worktree.
     Clean {
         /// Scope cleanup to the Git repository containing this workspace
         #[arg(long)]
@@ -2954,8 +2956,8 @@ fn cmd_worktree(args: WorktreeArgs) -> Result<(), String> {
                     println!(
                         "{}",
                         tr(
-                            "预览结果：没有可安全回收的 Git Worktree（脏工作区、未合并提交、锁定、含 .env 或被占用的均已保护）。",
-                            "Dry-run preview: 0 cleanable Git worktrees (dirty, unmerged, locked, .env-bearing and active worktrees are protected)."
+                            "预览未找到可清理的 Git Worktree。运行 devreaper worktree list 可查看保护原因，包括 Git 忽略的本地文件。",
+                            "No cleanable Git worktrees. Run devreaper worktree list to see protection reasons, including Git-ignored local files."
                         )
                     );
                     return Ok(());

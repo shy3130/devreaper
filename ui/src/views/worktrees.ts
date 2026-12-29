@@ -119,7 +119,7 @@ export function renderWorktreesView() {
     body = `<div class="empty" role="status"><div class="empty-badge t-blue">${icons.worktree(18)}</div>
       <div class="empty-title">${esc(filtered ? tr('没有匹配的 Git Worktree', 'No matching worktrees') : tr('未发现关联的 Git Worktree', 'No linked Git worktrees found'))}</div>
       ${filtered ? `<button class="btn" data-action="set-filter" data-filter="all">${esc(tr('查看全部', 'Show all'))}</button>`
-        : `<div class="empty-desc">${esc(tr('DevReaper 会扫描配置工作区下的所有关联工作树，并自动保护未提交改动、未合并提交、锁定项和 .env 文件。', 'DevReaper audits linked worktrees across your scan roots while protecting dirty, unmerged, locked and .env-bearing directories.'))}</div>`}</div>`;
+        : `<div class="empty-desc">${esc(tr('DevReaper 会保护已锁定、有未提交改动或未合并提交的工作树，也会检查 .env 和 Git 忽略的本地文件。', 'DevReaper protects locked, dirty or unmerged worktrees and checks for .env and Git-ignored local files.'))}</div>`}</div>`;
   } else {
     body = `<div class="grid-head wt-line">
       <div>${esc(tr('占用', 'Size'))}</div>

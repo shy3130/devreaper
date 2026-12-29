@@ -286,6 +286,275 @@ fn worktree_audit_and_safe_clean_protects_dirty_locked_env_and_unmerged() {
     assert_eq!(sc["cleanable_count"], 0);
 }
 
+fn ignored_fixture(home: &Path, names: &[&str]) -> std::path::PathBuf {
+    let repo = home.join("project");
+    fs::create_dir_all(repo.join("frontend")).unwrap();
+    fs::create_dir_all(repo.join("backend")).unwrap();
+    run_git(&repo, &["init", "-b", "main"]);
+    fs::write(
+        repo.join(".gitignore"),
+        "backend/.env*\nbackend/data/\ntarget/\nnode_modules/\n.venv/\nbuild/\n__pycache__/\n.mypy_cache/\n",
+    )
+    .unwrap();
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = 'sample'\n").unwrap();
+    fs::write(repo.join("frontend/package.json"), "{}").unwrap();
+    fs::write(
+        repo.join("backend/module.py"),
+        "# source for the bytecode cache",
+    )
+    .unwrap();
+    fs::write(repo.join(".git/info/exclude"), "private notes/\n").unwrap();
+    let excludes = home.join("user-ignore");
+    fs::write(&excludes, "/user-only.bin\n").unwrap();
+    run_git(
+        &repo,
+        &["config", "core.excludesFile", excludes.to_str().unwrap()],
+    );
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "project manifests"]);
+    for name in names {
+        let wt = home.join(name);
+        run_git(
+            &repo,
+            &["worktree", "add", "-b", name, wt.to_str().unwrap()],
+        );
+    }
+    repo
+}
+
+fn put_local(root: &Path, relative: &str) {
+    let file = root.join(relative);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "local-only payload").unwrap();
+}
+
+#[test]
+fn worktree_clean_keeps_ignored_local_data_and_removes_rebuildable_outputs() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let keep = [
+        ("with-env", "backend/.env"),
+        ("with-data", "backend/data/demo.db"),
+        ("mixed", "backend/data/unrecognized"),
+        ("excluded", "private notes/本地记录.txt"),
+        ("user-rule", "user-only.bin"),
+        ("ambiguous", "backend/build/notes.txt"),
+        ("unrecognized", "target/notes.txt"),
+        ("user-file", "target/debug/data/notes.txt"),
+        ("orphan", "backend/__pycache__/lost.pyc"),
+        ("in-output", "target/debug/.env.local"),
+        ("database", "target/debug/local.sqlite"),
+        ("local-in-deps", "frontend/node_modules/pkg/.env.production"),
+        ("credential", "frontend/node_modules/pkg/private.pem"),
+    ];
+    let mut names: Vec<_> = keep.iter().map(|(name, _)| *name).collect();
+    names.push("outputs");
+    let repo = ignored_fixture(home, &names);
+    for (name, path) in keep {
+        put_local(&home.join(name), path);
+    }
+    for name in ["outputs", "mixed"] {
+        for path in [
+            "target/debug/deps/libsample.rlib",
+            "target/debug/sample",
+            "target/debug/build/example/out/generated.rs",
+            "target/release/sample.exe",
+            "target/aarch64-apple-darwin/release/deps/libsample.rlib",
+            "target/.rustc_info.json",
+            "frontend/node_modules/pkg/index.js",
+            "backend/.venv/pyvenv.cfg",
+            "backend/.venv/bin/python",
+            "backend/.venv/lib/python3.12/site-packages/certifi/cacert.pem",
+            "backend/__pycache__/module.cpython-312.pyc",
+            "backend/.mypy_cache/3.12/cache.db",
+        ] {
+            put_local(&home.join(name), path);
+        }
+        fs::write(
+            home.join(name).join("backend/.mypy_cache/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+    }
+    let invoke = |action: &str, extra: &[&str]| {
+        let out = bin_with_home(home)
+            .args(["worktree", action, "--json", "--workspace"])
+            .arg(&repo)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let audit = invoke("list", &[]);
+    assert!(!audit.to_string().contains("local-only payload"));
+    let row = |name: &str| {
+        audit["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|wt| wt["name"] == name)
+            .unwrap()
+    };
+    for (name, path) in keep {
+        let entry = row(name);
+        assert_eq!(entry["dirty"], false);
+        assert_eq!(entry["merged"], true);
+        assert_eq!(entry["ignored_local_count"], 1, "{entry}");
+        assert_eq!(entry["cleanable"], false, "{entry}");
+        assert_eq!(entry["status"], "protected");
+        assert!(entry["reason"].as_str().unwrap().contains(path), "{entry}");
+    }
+    assert_eq!(row("with-env")["local_env_files"], json!(["backend/.env"]));
+    assert_eq!(row("outputs")["cleanable"], true, "{}", row("outputs"));
+    assert_eq!(row("outputs")["ignored_local_count"], 0);
+    let plan = invoke("clean", &[]);
+    assert_eq!(plan["item_count"], 1);
+    assert_eq!(plan["items"][0]["name"], "outputs");
+    assert!(home.join("outputs").is_dir());
+    // Exported Git variables take precedence over -C unless explicitly cleared.
+    let hook = bin_with_home(home)
+        .env("GIT_DIR", repo.join(".git"))
+        .env("GIT_WORK_TREE", &repo)
+        .env("GIT_INDEX_FILE", repo.join(".git/index"))
+        .args(["worktree", "clean", "--json", "--workspace"])
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        hook.status.success(),
+        "{}",
+        String::from_utf8_lossy(&hook.stderr)
+    );
+    let hook_plan: Value = serde_json::from_slice(&hook.stdout).unwrap();
+    assert_eq!(hook_plan["item_count"], 1);
+    assert_eq!(hook_plan["items"][0]["name"], "outputs");
+    let outcome = invoke("clean", &["--apply"]);
+    assert_eq!(outcome["removed_count"], 1, "{outcome}");
+    assert!(!home.join("outputs").exists());
+    for (name, path) in keep {
+        assert_eq!(
+            fs::read_to_string(home.join(name).join(path)).unwrap(),
+            "local-only payload"
+        );
+    }
+    assert!(
+        home.join("mixed/target/debug/deps/libsample.rlib")
+            .is_file()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_incomplete_ignored_inventory_cannot_authorize_removal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let repo = ignored_fixture(home, &["unreadable"]);
+    let local = home.join("unreadable/backend/data/keep");
+    put_local(&home.join("unreadable"), "backend/data/keep");
+    // Git can report an unreadable directory on stderr and still exit 0.
+    // Simulate that without relying on the test runner's file permissions.
+    let wrapper = home.join("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+case " $* " in
+    *" ls-files "*) echo "warning: cannot open directory" >&2; exit 0 ;;
+esac
+PATH="$ORIGINAL_PATH" exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let original_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(home.to_owned()).chain(std::env::split_paths(&original_path)),
+    )
+    .unwrap();
+    let invoke = |args: &[&str]| {
+        let out = bin_with_home(home)
+            .env("ORIGINAL_PATH", &original_path)
+            .env("PATH", &path)
+            .arg("worktree")
+            .args(args)
+            .args(["--json", "--workspace"])
+            .arg(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let audit = invoke(&["list"]);
+    let entry = &audit["worktrees"][0];
+    assert_eq!(entry["dirty"], false, "{entry}");
+    assert_eq!(entry["cleanable"], false, "{entry}");
+    assert!(entry["ignored_local_count"].is_null());
+    assert!(
+        entry["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Could not verify all Git-ignored files")
+    );
+    assert_eq!(invoke(&["clean", "--apply"])["removed_count"], 0);
+    assert_eq!(fs::read_to_string(local).unwrap(), "local-only payload");
+}
+
+#[test]
+fn worktree_confirm_rechecks_ignored_files_created_after_preview() {
+    use std::io::{BufRead, BufReader};
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    ignored_fixture(home, &["changed"]);
+    let wt = home.join("changed");
+    put_local(&wt, "target/debug/deps/sample.rlib");
+    let mut child = bin_with_home(home)
+        .args(["mcp", "--panel"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut call = |id: u32, args: Value| {
+        let req = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"clean_worktrees","arguments":args}});
+        writeln!(stdin, "{req}").unwrap();
+        let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        reply["result"]["structuredContent"].clone()
+    };
+    let preview = call(1, json!({"action":"preview", "only":["changed"]}));
+    assert_eq!(preview["plan"]["item_count"], 1, "{preview}");
+    put_local(&wt, "backend/data/after-preview");
+    let result = call(
+        2,
+        json!({"action":"confirm","confirmation_id":preview["confirmation_id"]}),
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    assert_eq!(result["removed_count"], 0, "{result}");
+    assert_eq!(result["skipped_runtime"], 1, "{result}");
+    assert!(
+        result["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("backend/data/after-preview")
+    );
+    assert!(wt.join("backend/data/after-preview").is_file());
+    assert!(wt.join("target/debug/deps/sample.rlib").is_file());
+}
+
 #[test]
 fn storage_inspects_models_and_vms_read_only_without_polluting_cache_list() {
     let tmp = TempDir::new().unwrap();

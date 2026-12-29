@@ -534,7 +534,7 @@ pub(super) fn tool_definitions() -> Value {
         {
             "name": "list_worktrees",
             "title": "Audit Linked Git Worktrees",
-            "description": "Read-only audit of linked Git worktrees across repositories or one workspace: reports branch, dirty/merged status, active process locks, local .env protection, total bytes, and embedded env/build sizes. Never removes files.",
+            "description": "Read-only audit of linked Git worktrees across repositories or one workspace. Reports branch, dirty/merged status, active process locks, local .env and Git-ignored file protection, total bytes, and embedded env/build sizes. Never removes files.",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -639,7 +639,7 @@ pub(super) fn tool_definitions() -> Value {
         {
             "name": "clean_worktrees",
             "title": "Preview or Execute Safe Worktree Cleanup (UI)",
-            "description": "Preview cleanable merged/prunable Git worktrees or confirm a previously previewed cleanup plan (never uses --force).",
+            "description": "Preview or confirm cleanup of merged or prunable Git worktrees. Rechecks ignored local files before removal. Recognized build outputs and dependencies may be removed with the worktree. Never uses --force.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

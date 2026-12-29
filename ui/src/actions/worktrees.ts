@@ -48,8 +48,8 @@ export async function askCleanWorktrees(only?: string[]) {
     });
     if (!preview?.plan?.item_count) {
       showToast(tr(
-        '没有可安全回收的 Git Worktree（脏工作区、未合并提交、锁定或含 .env 的均已保护）。',
-        'No cleanable Git worktrees (dirty, unmerged, locked, or .env-bearing worktrees are protected).',
+        '没有可清理的 Git Worktree。列表中可查看保护原因，包括 Git 忽略的本地文件。',
+        'No cleanable Git worktrees. Check the list for protection reasons, including Git-ignored local files.',
       ));
       return;
     }

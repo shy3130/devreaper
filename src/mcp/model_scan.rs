@@ -416,6 +416,7 @@ impl McpServer {
                     "locked": w.locked,
                     "in_use": w.in_use,
                     "local_env_files": w.local_env_files,
+                    "ignored_local_count": w.ignored_local_count,
                     "idle_days": w.idle_days,
                     "total_bytes": w.total_bytes,
                     "env_bytes": w.env_bytes,

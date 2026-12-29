@@ -2,8 +2,8 @@
 //!
 //! Only linked worktrees are ever candidates for cleanup; main checkouts are
 //! never targeted. Cleanup refuses dirty, locked, in-use, whitelisted,
-//! `.env`-bearing or unmerged worktrees and invokes `git worktree remove`
-//! without `--force` so Git itself enforces a second safety barrier.
+//! unmerged worktrees and ones with local data, including ignored files.
+//! Git's own checks still apply via `git worktree remove` without `--force`.
 
 use crate::cleaner::audit::append_audit;
 use crate::cleaner::safety::{EXTERNAL_VAULT, in_quarantine, validate_safe_target};
@@ -20,11 +20,14 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod files;
+use files::LocalFiles;
 
 const GIT_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
 const GIT_REMOVE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -129,6 +132,8 @@ pub struct WorktreeEntry {
     pub modified_count: usize,
     pub untracked_count: usize,
     pub local_env_files: Vec<String>,
+    /// Ignored paths outside verified generated artifacts. None if not verified.
+    pub ignored_local_count: Option<usize>,
     pub ahead_count: Option<u64>,
     pub merged: bool,
     pub in_use: bool,
@@ -603,33 +608,18 @@ fn revalidate_removable(
     if admin_locked.exists() {
         return Err(tr("Worktree 已被 `git worktree lock` 锁定", "Worktree is locked").into());
     }
-    let env_files = find_local_env_files(&item.path);
-    if !env_files.is_empty() {
-        return Err(if is_zh() {
-            format!("检测到本地敏感配置文件（{}），已保护跳过", env_files.join(", "))
-        } else {
-            format!("Local env file(s) detected ({}); protected", env_files.join(", "))
-        });
-    }
-    match query_git_status(&item.path) {
-        Some((0, 0)) => {}
-        Some((m, u)) => {
-            return Err(if is_zh() {
-                format!("存在未提交改动（已修改 {m} / 未跟踪 {u}），已中止移除")
-            } else {
-                format!("Uncommitted changes detected ({m} modified, {u} untracked)")
-            });
-        }
-        None => {
-            return Err(tr("无法验证 Git 状态，已中止移除", "Could not verify git status").into());
-        }
-    }
+
     let main_ref = resolve_main_target_ref(&item.main_repo)
         .ok_or_else(|| tr("无法解析主仓库 HEAD，已中止移除", "Could not resolve main repo HEAD").to_string())?;
     let wt_sha = query_head_sha(&item.path)
         .ok_or_else(|| tr("无法解析 Worktree HEAD，已中止移除", "Could not resolve worktree HEAD").to_string())?;
     match query_ahead_count(&item.main_repo, &main_ref, &wt_sha) {
-        Some(0) => Ok(()),
+        // Rebuild the file inventory last. A confirmed preview can be up to
+        // 60 seconds old, and Git itself will remove ignored files.
+        Some(0) => match LocalFiles::inspect(&item.path, config).protection_reason() {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        },
         Some(n) => Err(if is_zh() {
             format!("存在 {n} 个未合并到主仓库的提交，已中止移除")
         } else {
@@ -705,6 +695,7 @@ fn inspect_worktree(
             modified_count: 0,
             untracked_count: 0,
             local_env_files: Vec::new(),
+            ignored_local_count: None,
             ahead_count: None,
             merged: false,
             in_use: false,
@@ -738,12 +729,8 @@ fn inspect_worktree(
     }
     envs.sort_by_key(|e| std::cmp::Reverse(e.size_bytes));
 
-    let local_env_files = find_local_env_files(&raw.path);
-    let status_res = query_git_status(&raw.path);
-    let (status_unknown, modified_count, untracked_count) = match status_res {
-        Some((m, u)) => (false, m, u),
-        None => (true, 0, 0),
-    };
+    let files = LocalFiles::inspect(&raw.path, config);
+    let (modified_count, untracked_count) = files.status.unwrap_or_default();
     let dirty = modified_count > 0 || untracked_count > 0;
 
     let full_sha = query_head_sha(&raw.path);
@@ -805,35 +792,8 @@ fn inspect_worktree(
                 format!("In use by {} active process(es)", active_pids.len())
             },
         )
-    } else if dirty {
-        (
-            WorktreeStatus::Protected,
-            false,
-            true,
-            if is_zh() {
-                format!("有未提交改动（已修改 {modified_count}，未跟踪 {untracked_count}）")
-            } else {
-                format!("Uncommitted changes ({modified_count} modified, {untracked_count} untracked)")
-            },
-        )
-    } else if status_unknown {
-        (
-            WorktreeStatus::Protected,
-            false,
-            true,
-            tr("无法确认 Git 工作区状态，已保守保护", "Could not verify git status; kept safe").into(),
-        )
-    } else if !local_env_files.is_empty() {
-        (
-            WorktreeStatus::Protected,
-            false,
-            true,
-            if is_zh() {
-                format!("含本地配置文件（{}），避免误删凭据", local_env_files.join(", "))
-            } else {
-                format!("Contains local env file(s) ({}); kept safe", local_env_files.join(", "))
-            },
-        )
+    } else if let Some(reason) = files.protection_reason() {
+        (WorktreeStatus::Protected, false, true, reason)
     } else if merged {
         (
             WorktreeStatus::Merged,
@@ -886,7 +846,8 @@ fn inspect_worktree(
         dirty,
         modified_count,
         untracked_count,
-        local_env_files,
+        local_env_files: files.env_files,
+        ignored_local_count: files.ignored_local_count,
         ahead_count,
         merged,
         in_use,
@@ -1133,32 +1094,6 @@ fn read_admin_head(admin_dir: &Path) -> (Option<String>, bool, Option<String>) {
     }
 }
 
-fn find_local_env_files(dir: &Path) -> Vec<String> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        if !ft.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let lower = name.to_ascii_lowercase();
-        let is_env = lower == ".env"
-            || (lower.starts_with(".env.")
-                && !matches!(
-                    lower.as_str(),
-                    ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
-                ));
-        if is_env {
-            found.push(name);
-        }
-    }
-    found.sort();
-    found
-}
-
 fn compute_idle_days(wt_path: &Path, latest_fs_mtime: Option<SystemTime>) -> u64 {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1240,7 +1175,34 @@ fn query_ahead_count(main_repo: &Path, base_ref: &str, wt_sha: &str) -> Option<u
 }
 
 fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
+    run_git_read(dir, args, timeout, |mut stdout| {
+        let mut out = String::new();
+        stdout.read_to_string(&mut out)?;
+        Ok(out)
+    })
+    .map(|(out, _)| out)
+}
+
+// Stream large inventories while the parent enforces the same Git timeout.
+// Keep diagnostics so a partial listing cannot be mistaken for an empty one.
+fn run_git_read<T: Send + 'static>(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+    read: impl FnOnce(std::process::ChildStdout) -> io::Result<T> + Send + 'static,
+) -> Result<(T, String), String> {
     let mut cmd = Command::new("git");
+    // A parent Git hook may export its own checkout and index. In that case
+    // -C alone would audit the caller while removing a different worktree.
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+    ] {
+        cmd.env_remove(key);
+    }
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false"])
@@ -1255,19 +1217,13 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, Strin
         .spawn()
         .map_err(|e| format!("failed to launch git: {e}"))?;
 
-    let stdout_handle = child.stdout.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = pipe.read_to_string(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = pipe.read_to_string(&mut buf);
-            buf
-        })
+    let stdout = child.stdout.take().expect("piped git stdout");
+    let mut stderr = child.stderr.take().expect("piped git stderr");
+    let stdout_handle = thread::spawn(move || read(stdout));
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        stderr.read_to_end(&mut buf)?;
+        Ok::<_, io::Error>(String::from_utf8_lossy(&buf).into_owned())
     });
 
     let start = Instant::now();
@@ -1291,14 +1247,15 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, Strin
     }?;
 
     let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+        .join()
+        .map_err(|_| "git stdout reader failed")?;
     let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+        .join()
+        .map_err(|_| "git stderr reader failed")?
+        .map_err(|e| e.to_string())?;
 
     if status.success() {
-        Ok(stdout)
+        Ok((stdout.map_err(|e| e.to_string())?, stderr))
     } else {
         let msg = stderr.trim();
         if msg.is_empty() {

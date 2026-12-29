@@ -72,7 +72,9 @@ devreaper worktree clean --only feature-x --apply
 ```
 
 - **严格保护项**：主仓库目录、被 `git worktree lock` 锁定的目录、存在未提交或未跟踪改动的工作区、存在未合并提交（`ahead_count > 0`）的分支、包含本地 `.env` / `.env.*` 配置文件的工作树、白名单路径、活跃进程/打开文件占用目录，以及当前终端所在目录。
-- **绝不使用 `--force`**：执行 `worktree clean --apply` 前会再次复核全部安全条件，对干净且已完全合并的工作树调用不带 `--force` 的 `git worktree remove`，对目录已缺失的残留元数据调用 `git worktree prune`。
+- 预览和移除前都会检查 Git 忽略的文件，包括子目录里的 `backend/.env` 和 `backend/data/` 中的文件。发现无法确认可重建的文件，或检查不完整时，会跳过整个工作树。`worktree list` 会显示保护原因。可在工作树内运行 `git ls-files --others --ignored --exclude-standard` 核对完整列表。
+- 已识别的依赖和构建产物（如 `.venv`、`node_modules`、`target/debug`）仍可随工作树一起移除。请将个人数据保存在产物目录之外。
+- `worktree clean --apply` 在复核后调用不带 `--force` 的 `git worktree remove` **直接删除工作树，不经过隔离仓**。对目录已缺失的残留元数据则调用 `git worktree prune`。
 
 ## 重型资产只读透视
 
