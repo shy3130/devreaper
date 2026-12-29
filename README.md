@@ -62,7 +62,13 @@ Running multiple AI coding agents and harnesses in parallel — **Codex, Claude 
 
 Single Rust binary for **macOS, Linux, and Windows**, with no Node.js or Rust toolchain required, running 100% locally.
 
-**macOS · Linux**
+**Homebrew (macOS · Linux)**
+
+```sh
+brew install shy3130/tap/devreaper
+```
+
+**Shell installer (macOS · Linux)**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh
@@ -75,11 +81,11 @@ irm https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.ps1
 ```
 
 <details>
-<summary>More options: Homebrew formula / pin a version / uninstall / build from source</summary>
+<summary>More options: upgrade / pin a version / uninstall / build from source</summary>
 
-- **Homebrew (macOS / Linux)**: Each GitHub Release attaches a verified `devreaper.rb` formula (generated from `SHA256SUMS.txt` via `scripts/generate_homebrew_formula.py`). Download `devreaper.rb` from the release page and run `brew install --formula ./devreaper.rb` (or publish it to a Homebrew tap via the workflow's optional `HOMEBREW_TAP_TOKEN` hook).
+- **Upgrade / uninstall via Homebrew**: `brew upgrade devreaper` or `brew uninstall devreaper`
 - **Pin a release (macOS / Linux)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --version v0.3.0`
-- **Uninstall binary (keeps config & data)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall`
+- **Uninstall shell-installed binary (keeps config & data)**: `curl -fsSL https://raw.githubusercontent.com/shy3130/devreaper/main/scripts/install.sh | sh -s -- --uninstall`
 - **Build from source** (requires stable [Rust and Cargo](https://rustup.rs/)):
 
 ```sh
